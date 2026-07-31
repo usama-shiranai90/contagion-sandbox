@@ -130,7 +130,9 @@ impl Csr {
 
     /// Degrees of every vertex, in index order.
     pub fn degrees(&self) -> Vec<u32> {
-        (0..self.node_count() as u32).map(|i| self.degree(i)).collect()
+        (0..self.node_count() as u32)
+            .map(|i| self.degree(i))
+            .collect()
     }
 
     /// First and second moments of the degree distribution, `(⟨k⟩, ⟨k²⟩)`.
@@ -195,7 +197,11 @@ impl Csr {
             }
             let mut links = 0usize;
             for &v in neighbours {
-                links += self.neighbors(v).iter().filter(|&&w| marked[w as usize]).count();
+                links += self
+                    .neighbors(v)
+                    .iter()
+                    .filter(|&&w| marked[w as usize])
+                    .count();
             }
             for &v in neighbours {
                 marked[v as usize] = false;
@@ -247,7 +253,11 @@ impl Csr {
             }
         }
 
-        if pairs == 0 { 0.0 } else { total / pairs as f64 }
+        if pairs == 0 {
+            0.0
+        } else {
+            total / pairs as f64
+        }
     }
 
     /// Sizes of the connected components, descending.

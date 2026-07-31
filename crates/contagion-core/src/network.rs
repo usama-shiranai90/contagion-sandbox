@@ -23,10 +23,10 @@ use std::collections::HashSet;
 
 use crate::csr::Csr;
 use crate::params::{
-    CommunityParams, CommunityTopology, HouseholdParams, Layer, NetworkParams, WorkplaceParams,
-    LAYER_COUNT,
+    CommunityParams, CommunityTopology, HouseholdParams, LAYER_COUNT, Layer, NetworkParams,
+    WorkplaceParams,
 };
-use crate::rng::{streams, Pcg32};
+use crate::rng::{Pcg32, streams};
 
 /// A generated multiplex contact network.
 ///
@@ -193,7 +193,8 @@ fn build_workplaces(n: u32, params: &WorkplaceParams, rng: &mut Pcg32) -> Vec<(u
     // households rather than swallowing them whole.
     let mut pool: Vec<u32> = (0..n).collect();
     rng.shuffle(&mut pool);
-    let participating = ((n as f64 * params.participation.clamp(0.0, 1.0)).round() as usize).min(n as usize);
+    let participating =
+        ((n as f64 * params.participation.clamp(0.0, 1.0)).round() as usize).min(n as usize);
     let pool = &pool[..participating];
 
     let min_size = params.min_size.max(2);
@@ -482,7 +483,10 @@ fn configuration_power_law_edges(
     }
     rng.shuffle(&mut stubs);
 
-    stubs.chunks_exact(2).map(|pair| (pair[0], pair[1])).collect()
+    stubs
+        .chunks_exact(2)
+        .map(|pair| (pair[0], pair[1]))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -688,7 +692,12 @@ mod tests {
             },
         );
         let net = ContactNetwork::generate(&params, 9);
-        let max = net.layer(Layer::Community).degrees().into_iter().max().unwrap();
+        let max = net
+            .layer(Layer::Community)
+            .degrees()
+            .into_iter()
+            .max()
+            .unwrap();
         assert!(max <= 200, "degree {max} exceeded the structural cutoff");
     }
 
@@ -733,7 +742,10 @@ mod tests {
         // Small-world within an institution: degree is bounded by the ring
         // degree, so nobody should have workplace degree anywhere near 500.
         let max = layer.degrees().into_iter().max().unwrap();
-        assert!(max <= 60, "workplace degree {max} looks like a clique, not a ring");
+        assert!(
+            max <= 60,
+            "workplace degree {max} looks like a clique, not a ring"
+        );
         assert!(layer.mean_degree() > 5.0, "workplace layer is too sparse");
     }
 
@@ -759,7 +771,10 @@ mod tests {
             }
         }
         let fraction = within as f64 / total as f64;
-        assert!(fraction < 0.01, "{fraction} of community edges are intra-household");
+        assert!(
+            fraction < 0.01,
+            "{fraction} of community edges are intra-household"
+        );
     }
 
     #[test]

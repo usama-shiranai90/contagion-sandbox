@@ -10,12 +10,12 @@
 
 use std::time::Instant;
 
+use contagion_core::TICKS_PER_DAY;
 use contagion_core::network::ContactNetwork;
 use contagion_core::params::{
     CommunityParams, CommunityTopology, EpidemicParams, Layer, NetworkParams, SimulationParams,
 };
 use contagion_core::sim::Simulation;
-use contagion_core::TICKS_PER_DAY;
 
 const AGENTS: u32 = 100_000;
 
@@ -139,7 +139,10 @@ fn bench_prevalence_profile() {
         }
     }
 
-    println!("{:<18} {:>10} {:>12} {:>14}", "infectious", "ticks", "us/tick", "implied tick/s");
+    println!(
+        "{:<18} {:>10} {:>12} {:>14}",
+        "infectious", "ticks", "us/tick", "implied tick/s"
+    );
     for i in 0..edges.len() - 1 {
         if counts[i] == 0 {
             continue;
@@ -147,7 +150,11 @@ fn bench_prevalence_profile() {
         let mean = totals[i] / counts[i] as f64;
         println!(
             "{:<18} {:>10} {:>12.1} {:>14.0}",
-            format!("{:.0}–{:.0}%", edges[i] * 100.0, edges[i + 1].min(1.0) * 100.0),
+            format!(
+                "{:.0}–{:.0}%",
+                edges[i] * 100.0,
+                edges[i + 1].min(1.0) * 100.0
+            ),
             counts[i],
             mean,
             1e6 / mean
@@ -213,6 +220,9 @@ fn report_memory() {
         "at {AGENTS} agents: {:.1} MB",
         (per_agent * AGENTS as usize) as f64 / (1024.0 * 1024.0)
     );
-    println!("state bytes uploaded per frame: {:.0} kB", AGENTS as f64 / 1024.0);
+    println!(
+        "state bytes uploaded per frame: {:.0} kB",
+        AGENTS as f64 / 1024.0
+    );
     println!("ticks per simulated day: {TICKS_PER_DAY}");
 }

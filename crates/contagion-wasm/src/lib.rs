@@ -540,8 +540,7 @@ impl Sandbox {
         let mut excess_degree = [0.0; contagion_core::params::LAYER_COUNT];
         for layer in Layer::ALL {
             let i = layer.index();
-            transmissibility[i] =
-                theory::expected_transmissibility(epidemic, layer, 20_000, 1);
+            transmissibility[i] = theory::expected_transmissibility(epidemic, layer, 20_000, 1);
             mean_degree[i] = network.layer(layer).mean_degree();
             excess_degree[i] = network.layer(layer).mean_excess_degree();
         }
@@ -564,6 +563,37 @@ impl Sandbox {
     #[wasm_bindgen]
     pub fn completed_secondary_cases(&self) -> Vec<u32> {
         self.sim.completed_secondary_cases()
+    }
+
+    /// Histogram of secondary-case counts, bins `0..=max` plus an overflow bin.
+    ///
+    /// Aggregated on this side of the boundary so the panel copies a dozen
+    /// integers per refresh instead of one per completed case, which at 100,000
+    /// agents would be a 400 kB copy several times a second.
+    #[wasm_bindgen]
+    pub fn secondary_case_histogram(&self, max: u32) -> Vec<u32> {
+        contagion_core::stats::histogram(&self.sim.completed_secondary_cases(), max)
+    }
+
+    /// Summary of the secondary-case distribution.
+    ///
+    /// Returns `[count, mean, variance, dispersion_k, zero_share, top_decile_share]`.
+    /// `dispersion_k` is `-1` when the sample is not overdispersed and the
+    /// negative binomial does not apply.
+    #[wasm_bindgen]
+    pub fn secondary_case_stats(&self) -> Vec<f64> {
+        let cases = self.sim.completed_secondary_cases();
+        let (mean, variance) = contagion_core::stats::count_moments(&cases);
+        let dispersion =
+            contagion_core::stats::negative_binomial_dispersion(&cases).unwrap_or(-1.0);
+        vec![
+            cases.len() as f64,
+            mean,
+            variance,
+            dispersion,
+            contagion_core::stats::proportion_zero(&cases),
+            contagion_core::stats::top_share(&cases, 0.1),
+        ]
     }
 }
 

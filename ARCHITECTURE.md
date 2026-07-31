@@ -266,7 +266,34 @@ not arise in practice; `WasmViews` revalidates against the current buffer on
 every access anyway, because "does not arise in practice" is not a memory-safety
 argument.
 
-## 9. What is deliberately not here
+## 9. Permalinks
+
+Every parameter lives in the URL hash, so any configuration is a link. The codec
+writes `key=value` pairs and **omits anything equal to its default**, behind a
+version tag.
+
+Not JSON-plus-base64, for two reasons. A base64 blob is opaque — you cannot tell
+two shared links apart, spot a typo, or hand-edit one — and it encodes every
+field whether or not it differs from the default, so a link that changes one
+slider is as long as a link that changes forty. Omitting defaults keeps the
+common case short: the five built-in scenarios encode to between 36 and 74
+characters.
+
+Decoding never throws. Unknown keys are ignored, malformed values fall back to
+the default, and numbers are clamped to a declared range. A link is untrusted
+input arriving from anywhere, and the right response to a corrupt one is a
+working page with sensible parameters, not a blank screen.
+
+The address bar is updated with `replaceState` rather than `pushState`:
+parameters change on every slider drag, and filling the back button with
+hundreds of intermediate states would make it useless.
+
+This is only meaningful because of the determinism guarantee in §7 — a link that
+restored the parameters but not the run would be a much weaker promise. A test
+asserts that every built-in scenario round-trips through the codec and then
+reproduces bit-identically.
+
+## 10. What is deliberately not here
 
 - **No backend, no accounts, no telemetry.** Static hosting only.
 - **No parameter fitting**, no inference, no likelihoods.

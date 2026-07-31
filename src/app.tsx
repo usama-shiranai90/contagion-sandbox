@@ -4,10 +4,20 @@ import { EpidemicChart } from './chart/curve';
 import { ControlPanel } from './components/ControlPanel';
 import { InterventionPanel } from './components/InterventionPanel';
 import { StatsPanel } from './components/StatsPanel';
+import { STATE_CSS, STATE_NAMES } from './render/palette';
 import { AgentRenderer } from './render/renderer';
+import { PresetNote, ScenarioBar } from './components/ScenarioBar';
+import { SecondaryCases, type SecondaryCaseSummary } from './components/SecondaryCases';
 import { benchmarkScenario, formatReports, fullBenchmark } from './sim/benchmark';
 import { assertConstantsMatchWasm } from './sim/constants';
 import { Engine, type EngineStats } from './sim/engine';
+import {
+  locationHasScenario,
+  permalinkFor,
+  scenarioFromLocation,
+  updateLocation,
+} from './sim/permalink';
+import type { Preset } from './sim/presets';
 import { DEFAULT_SCENARIO, type Scenario } from './sim/scenario';
 import { initWasm } from './sim/wasm';
 
@@ -53,14 +63,29 @@ export function App() {
   const chartRef = useRef<EpidemicChart | null>(null);
   const appliedScenario = useRef<Scenario | null>(null);
   const lastUiUpdate = useRef(0);
+  const lastSummaryUpdate = useRef(0);
 
-  const [scenario, setScenario] = useState<Scenario>(DEFAULT_SCENARIO);
+  // A shared link is the initial state. Falling back to the defaults means a
+  // corrupt hash yields a working page rather than a blank one.
+  const [scenario, setScenario] = useState<Scenario>(() =>
+    locationHasScenario() ? scenarioFromLocation() : DEFAULT_SCENARIO,
+  );
+  const [activePreset, setActivePreset] = useState<Preset | null>(null);
+  const [presetDismissed, setPresetDismissed] = useState(false);
+  const [summary, setSummary] = useState<SecondaryCaseSummary | null>(null);
   const [stats, setStats] = useState<EngineStats | null>(null);
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [ticksPerFrame, setTicksPerFrame] = useState(4);
-  const [tab, setTab] = useState<'model' | 'interventions'>('model');
+  const [tab, setTab] = useState<'model' | 'interventions' | 'spread'>('model');
+
+  /** Whether the user has moved away from the preset they loaded. */
+  const presetModified =
+    activePreset !== null &&
+    (Object.keys(scenario) as (keyof Scenario)[]).some(
+      (key) => scenario[key] !== activePreset.scenario[key],
+    );
 
   const activeInterventions =
     (scenario.vaxEnabled ? 1 : 0) +
@@ -99,13 +124,23 @@ export function App() {
         };
         engine.onSeriesChanged = () => {
           chart.update(engine.series);
+          // The histogram is a whole-run summary and does not need to keep up
+          // with the field; refreshing it on the same cadence as the readouts is
+          // plenty and keeps the aggregation off the frame path.
+          const now = performance.now();
+          if (now - lastSummaryUpdate.current > 400) {
+            lastSummaryUpdate.current = now;
+            setSummary(engine.secondaryCaseSummary());
+          }
         };
 
         engineRef.current = engine;
         chartRef.current = chart;
 
-        engine.build(DEFAULT_SCENARIO);
-        appliedScenario.current = DEFAULT_SCENARIO;
+        const initial = locationHasScenario() ? scenarioFromLocation() : DEFAULT_SCENARIO;
+        engine.build(initial);
+        appliedScenario.current = initial;
+        setSummary(engine.secondaryCaseSummary());
         setBusy(false);
 
         // Development-only handle so the PERF.md numbers can be reproduced from
@@ -168,6 +203,7 @@ export function App() {
             engine.restartEpidemic(scenario);
           }
           appliedScenario.current = scenario;
+          setSummary(engine.secondaryCaseSummary());
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
         } finally {
@@ -180,9 +216,36 @@ export function App() {
     return () => window.clearTimeout(handle);
   }, [scenario]);
 
+  // Keep the address bar in step with the parameters, so the link in the box is
+  // always the link that reproduces what is on screen.
+  useEffect(() => {
+    updateLocation(scenario);
+  }, [scenario]);
+
   const patchScenario = useCallback((patch: Partial<Scenario>) => {
     setScenario((current) => ({ ...current, ...patch }));
   }, []);
+
+  const handleLoadPreset = useCallback((preset: Preset) => {
+    setScenario(preset.scenario);
+    setActivePreset(preset);
+    setPresetDismissed(false);
+  }, []);
+
+  /**
+   * Copies the permalink. Returns whether it made it to the clipboard — the API
+   * is unavailable over plain HTTP and can be refused outright, and silently
+   * pretending otherwise would be worse than saying so.
+   */
+  const handleShare = useCallback(async () => {
+    const link = permalinkFor(scenario);
+    try {
+      await navigator.clipboard.writeText(link);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [scenario]);
 
   const handlePlayPause = useCallback(() => {
     const engine = engineRef.current;
@@ -249,10 +312,40 @@ export function App() {
         </div>
       </header>
 
+      <ScenarioBar
+        activePresetId={activePreset && !presetModified ? activePreset.id : null}
+        onLoad={handleLoadPreset}
+        onShare={handleShare}
+      />
+
+      {activePreset && !presetDismissed && (
+        <PresetNote
+          preset={activePreset}
+          modified={presetModified}
+          onDismiss={() => setPresetDismissed(true)}
+        />
+      )}
+
       <div class="workspace">
         <div class="viewport">
           <div class="agent-field">
             <canvas ref={canvasRef} class="agent-field__canvas" />
+            {/* Legend sits on the field rather than in the sidebar: the colours
+                are the primary display, and a reader should not have to hunt
+                for what they mean. */}
+            <ul class="fieldlegend">
+              {STATE_NAMES.map((name, i) => (
+                <li key={name}>
+                  <span class="fieldlegend__swatch" style={{ background: STATE_CSS[i] }} />
+                  {name}
+                </li>
+              ))}
+            </ul>
+            <p class="agent-field__caption">
+              Each dot is one person. Position is their household, fixed for the whole
+              run — the outbreak spreads through the contact network, not across the
+              screen.
+            </p>
             {busy && <div class="agent-field__overlay">Generating contact network…</div>}
           </div>
           <div ref={chartHostRef} class="chart" />
@@ -277,9 +370,17 @@ export function App() {
               Interventions
               {activeInterventions > 0 && <span class="tab__badge">{activeInterventions}</span>}
             </button>
+            <button
+              role="tab"
+              aria-selected={tab === 'spread'}
+              class={tab === 'spread' ? 'tab tab--active' : 'tab'}
+              onClick={() => setTab('spread')}
+            >
+              Spread
+            </button>
           </div>
 
-          {tab === 'model' ? (
+          {tab === 'model' && (
             <ControlPanel
               scenario={scenario}
               running={running}
@@ -291,8 +392,14 @@ export function App() {
               onStep={handleStep}
               onReset={handleReset}
             />
-          ) : (
+          )}
+          {tab === 'interventions' && (
             <InterventionPanel scenario={scenario} onChange={patchScenario} />
+          )}
+          {tab === 'spread' && (
+            <div class="panel">
+              <SecondaryCases summary={summary} />
+            </div>
           )}
           <StatsPanel stats={stats} />
         </aside>

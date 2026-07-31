@@ -16,9 +16,11 @@
 //! | 1 | Well-mixed final size `1 − R∞ = exp(−R₀·R∞)` | [`final_size_matches_the_transcendental_relation`] |
 //! | 2 | Configuration-model epidemic threshold at `R₀ = 1` | [`epidemic_threshold_sits_at_r0_one`] |
 //! | 3 | Generator correctness (BA exponent, WS crossover, ER Poisson) | [`barabasi_albert_degree_distribution_is_scale_free`], [`watts_strogatz_reproduces_the_small_world_crossover`], [`erdos_renyi_degrees_are_poisson`] |
+//! | 4 | Overdispersion / superspreading | [`secondary_cases_are_overdispersed_on_a_scale_free_network`] |
 //! | 5 | Determinism | [`identical_seeds_produce_identical_timeseries`] |
 //!
-//! Test 4 (overdispersion) lands with the interventions in M3.
+//! [`degree_targeted_vaccination_beats_random_on_scale_free_networks`] covers the
+//! M3 acceptance criterion alongside these.
 
 use contagion_core::intervention::{InterventionParams, VaccinationParams, VaccinationStrategy};
 use contagion_core::network::ContactNetwork;
@@ -229,17 +231,29 @@ fn epidemic_threshold_sits_at_r0_one() {
             7,
         );
         let epidemic = EpidemicParams { beta, ..base };
-        let transmissibility =
-            theory::expected_transmissibility(&epidemic, Layer::Community, TRANSMISSIBILITY_SAMPLES, 7);
+        let transmissibility = theory::expected_transmissibility(
+            &epidemic,
+            Layer::Community,
+            TRANSMISSIBILITY_SAMPLES,
+            7,
+        );
         let predicted = theory::outbreak_probability(&degrees, transmissibility);
 
         let rates: Vec<f64> = (0..RUNS)
             .map(|run| run_attack_rate(&network, epidemic.clone(), run + 1))
             .collect();
-        let majors: Vec<f64> = rates.iter().copied().filter(|&a| a > OUTBREAK_THRESHOLD).collect();
+        let majors: Vec<f64> = rates
+            .iter()
+            .copied()
+            .filter(|&a| a > OUTBREAK_THRESHOLD)
+            .collect();
         let observed = majors.len() as f64 / rates.len() as f64;
 
-        let major_mean = if majors.is_empty() { 0.0 } else { stats::mean(&majors) };
+        let major_mean = if majors.is_empty() {
+            0.0
+        } else {
+            stats::mean(&majors)
+        };
         println!(
             "{target_r0:>6.2} {transmissibility:>8.4} {predicted:>12.3} {observed:>12.3} {major_mean:>14.3}"
         );
@@ -342,7 +356,10 @@ fn barabasi_albert_degree_distribution_is_scale_free() {
 
     println!("\n--- Validation 3a: Barabási–Albert degree distribution ---");
     println!("⟨k⟩ = {:.3}", layer.mean_degree());
-    println!("max degree = {max_degree} (mean {:.1})", layer.mean_degree());
+    println!(
+        "max degree = {max_degree} (mean {:.1})",
+        layer.mean_degree()
+    );
     println!("fitted exponent above k_min={k_min}: γ = {exponent:.3} (expected ≈ 3)");
 
     assert!(
@@ -393,13 +410,19 @@ fn watts_strogatz_reproduces_the_small_world_crossover() {
     };
 
     println!("\n--- Validation 3b: Watts–Strogatz small-world crossover ---");
-    println!("{:>8} {:>10} {:>10} {:>10} {:>10}", "p", "C(p)", "L(p)", "C/C(0)", "L/L(0)");
+    println!(
+        "{:>8} {:>10} {:>10} {:>10} {:>10}",
+        "p", "C(p)", "L(p)", "C/C(0)", "L/L(0)"
+    );
 
     let (c0, l0) = measure(0.0);
     // A ring lattice where each vertex joins its k/2 nearest on each side has
     // clustering 3(k−2)/(4(k−1)) exactly.
     let lattice_clustering = 3.0 * (DEGREE - 2.0) / (4.0 * (DEGREE - 1.0));
-    println!("{:>8.4} {c0:>10.4} {l0:>10.3} {:>10.3} {:>10.3}", 0.0, 1.0, 1.0);
+    println!(
+        "{:>8.4} {c0:>10.4} {l0:>10.3} {:>10.3} {:>10.3}",
+        0.0, 1.0, 1.0
+    );
     assert!(
         (c0 - lattice_clustering).abs() < 0.02,
         "ring lattice clustering {c0}, expected {lattice_clustering}"
@@ -408,12 +431,20 @@ fn watts_strogatz_reproduces_the_small_world_crossover() {
     let mut results = Vec::new();
     for p in [0.001, 0.01, 0.1, 1.0] {
         let (c, l) = measure(p);
-        println!("{p:>8.4} {c:>10.4} {l:>10.3} {:>10.3} {:>10.3}", c / c0, l / l0);
+        println!(
+            "{p:>8.4} {c:>10.4} {l:>10.3} {:>10.3} {:>10.3}",
+            c / c0,
+            l / l0
+        );
         results.push((p, c / c0, l / l0));
     }
 
     let at = |target: f64| -> (f64, f64) {
-        let (_, c, l) = results.iter().find(|(p, _, _)| *p == target).copied().unwrap();
+        let (_, c, l) = results
+            .iter()
+            .find(|(p, _, _)| *p == target)
+            .copied()
+            .unwrap();
         (c, l)
     };
 
@@ -677,7 +708,10 @@ fn secondary_cases_are_overdispersed_on_a_scale_free_network() {
         ba_top > 0.5,
         "top decile of scale-free cases caused only {ba_top:.3} of infections"
     );
-    assert!(ba_top > er_top, "scale-free should concentrate more than ER");
+    assert!(
+        ba_top > er_top,
+        "scale-free should concentrate more than ER"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -788,8 +822,14 @@ fn degree_targeted_vaccination_beats_random_on_scale_free_networks() {
         CommunityTopology::ErdosRenyi,
         CommunityTopology::BarabasiAlbert,
     ] {
-        let baseline =
-            vaccinated_attack_rate(topology, VaccinationStrategy::Random, 0.0, EFFICACY, TARGET_R0, SEEDS);
+        let baseline = vaccinated_attack_rate(
+            topology,
+            VaccinationStrategy::Random,
+            0.0,
+            EFFICACY,
+            TARGET_R0,
+            SEEDS,
+        );
         let random = vaccinated_attack_rate(
             topology,
             VaccinationStrategy::Random,

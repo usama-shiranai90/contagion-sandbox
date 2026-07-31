@@ -55,11 +55,7 @@ fn main() {
 // Figure 1 — vaccination strategy by topology
 // ---------------------------------------------------------------------------
 
-fn attack_rate(
-    topology: CommunityTopology,
-    strategy: VaccinationStrategy,
-    coverage: f64,
-) -> f64 {
+fn attack_rate(topology: CommunityTopology, strategy: VaccinationStrategy, coverage: f64) -> f64 {
     let mut rates = Vec::new();
     for seed in 0..SEEDS {
         let network_params = NetworkParams::community_only(
@@ -284,7 +280,10 @@ fn dispersion_figure() -> String {
     let mut series = Vec::new();
     for (topology, label) in [
         (CommunityTopology::ErdosRenyi, "Erdős–Rényi (homogeneous)"),
-        (CommunityTopology::BarabasiAlbert, "Barabási–Albert (scale-free)"),
+        (
+            CommunityTopology::BarabasiAlbert,
+            "Barabási–Albert (scale-free)",
+        ),
     ] {
         println!("simulating secondary cases for {topology:?}…");
         let cases = secondary_cases(topology);

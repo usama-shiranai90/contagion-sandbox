@@ -87,6 +87,137 @@ body {
   color: var(--muted);
 }
 
+/* -- scenario bar --------------------------------------------------------- */
+
+.scenariobar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+  overflow-x: auto;
+}
+
+.scenariobar__label {
+  flex: none;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.scenariobar__list {
+  display: flex;
+  gap: 0.4rem;
+  flex: 1;
+}
+
+.chip {
+  flex: none;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chip:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.chip--active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #06121f;
+  font-weight: 600;
+}
+
+.chip--share {
+  flex: none;
+  border-style: dashed;
+}
+
+.presetnote {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  padding: 0.7rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+  background: rgba(88, 166, 255, 0.07);
+}
+
+.presetnote p {
+  margin: 0.2rem 0 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+  max-width: 105ch;
+}
+
+.presetnote__try {
+  color: var(--text) !important;
+}
+
+.presetnote__modified {
+  color: var(--warn) !important;
+  font-size: 0.75rem !important;
+}
+
+.presetnote__close {
+  flex: none;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 1.3rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 0.25rem;
+}
+
+.presetnote__close:hover {
+  color: var(--text);
+}
+
+/* -- secondary-case histogram --------------------------------------------- */
+
+.histogram {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 110px;
+  margin-bottom: 1.4rem;
+}
+
+.histogram__col {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  position: relative;
+}
+
+.histogram__bar {
+  width: 100%;
+  border-radius: 2px 2px 0 0;
+  min-height: 1px;
+}
+
+.histogram__tick {
+  position: absolute;
+  bottom: -1.15rem;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 0.62rem;
+  color: var(--muted);
+}
+
 /* -- workspace ----------------------------------------------------------- */
 
 .workspace {
@@ -113,6 +244,51 @@ body {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+.fieldlegend {
+  position: absolute;
+  top: 0.6rem;
+  left: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.85rem;
+  margin: 0;
+  padding: 0.4rem 0.6rem;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(13, 15, 18, 0.82);
+  font-size: 0.7rem;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.fieldlegend li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.fieldlegend__swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.agent-field__caption {
+  position: absolute;
+  bottom: 0.5rem;
+  left: 0.75rem;
+  right: 0.75rem;
+  margin: 0;
+  font-size: 0.7rem;
+  line-height: 1.4;
+  color: var(--muted);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+  max-width: 62ch;
 }
 
 .agent-field__overlay {

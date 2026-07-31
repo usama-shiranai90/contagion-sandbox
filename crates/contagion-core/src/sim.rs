@@ -37,9 +37,9 @@
 
 use crate::intervention::{InterventionParams, VaccinationStrategy};
 use crate::network::ContactNetwork;
-use crate::params::{EpidemicParams, GammaSpec, Layer, SimulationParams, LAYER_COUNT};
-use crate::rng::{streams, Pcg32};
-use crate::{days_to_ticks, DT_DAYS};
+use crate::params::{EpidemicParams, GammaSpec, LAYER_COUNT, Layer, SimulationParams};
+use crate::rng::{Pcg32, streams};
+use crate::{DT_DAYS, days_to_ticks};
 
 /// Per-agent intervention status bits.
 pub mod flags {
@@ -84,7 +84,6 @@ impl DelayQueue {
         out.clear();
         std::mem::swap(&mut self.buckets[tick as usize % DELAY_HORIZON], out);
     }
-
 }
 
 /// Clamps a delay so a scheduled event cannot wrap around the ring.
@@ -277,8 +276,8 @@ impl Simulation {
             tracing_due: DelayQueue::new(),
             ring_due: DelayQueue::new(),
             due_scratch: Vec::new(),
-            doses_remaining: (params.interventions.vaccination.coverage.clamp(0.0, 1.0)
-                * n as f64) as u32,
+            doses_remaining: (params.interventions.vaccination.coverage.clamp(0.0, 1.0) * n as f64)
+                as u32,
             mass_campaign_done: false,
             counts: {
                 let mut c = [0u32; State::COUNT];
@@ -546,7 +545,12 @@ impl Simulation {
         if self.doses_remaining == 0 || self.agent_flags[idx] & flags::VACCINATED != 0 {
             return false;
         }
-        let efficacy = self.params.interventions.vaccination.efficacy.clamp(0.0, 1.0);
+        let efficacy = self
+            .params
+            .interventions
+            .vaccination
+            .efficacy
+            .clamp(0.0, 1.0);
         self.agent_flags[idx] |= flags::VACCINATED;
         self.susceptibility[idx] *= (1.0 - efficacy) as f32;
         self.doses_remaining -= 1;
@@ -1187,14 +1191,16 @@ mod tests {
                 + sim.counts()[State::Asymptomatic as usize];
             assert_eq!(sim.exposed.len(), exposed_expected);
             assert_eq!(sim.infectious.len(), infectious_expected as usize);
-            assert!(sim
-                .exposed
-                .iter()
-                .all(|&a| sim.state[a as usize] == State::Exposed as u8));
-            assert!(sim
-                .infectious
-                .iter()
-                .all(|&a| State::from_u8(sim.state[a as usize]).is_infectious()));
+            assert!(
+                sim.exposed
+                    .iter()
+                    .all(|&a| sim.state[a as usize] == State::Exposed as u8)
+            );
+            assert!(
+                sim.infectious
+                    .iter()
+                    .all(|&a| State::from_u8(sim.state[a as usize]).is_infectious())
+            );
         }
     }
 
@@ -1384,8 +1390,8 @@ mod tests {
             .map(|a| community.degree(a))
             .collect();
         let all_mean = community.mean_degree();
-        let vaccinated_mean =
-            vaccinated_degrees.iter().map(|&d| d as f64).sum::<f64>() / vaccinated_degrees.len() as f64;
+        let vaccinated_mean = vaccinated_degrees.iter().map(|&d| d as f64).sum::<f64>()
+            / vaccinated_degrees.len() as f64;
 
         assert!(
             vaccinated_mean > all_mean * 5.0,

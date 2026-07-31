@@ -117,7 +117,7 @@ pub fn histogram(samples: &[u32], max: u32) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rng::{streams, Pcg32};
+    use crate::rng::{Pcg32, streams};
 
     #[test]
     fn moments_of_a_known_sample() {

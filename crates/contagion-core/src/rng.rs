@@ -439,7 +439,10 @@ mod tests {
         let mut sorted = items.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..1_000).collect::<Vec<u32>>());
-        assert_ne!(items, sorted, "a 1000-element shuffle should move something");
+        assert_ne!(
+            items, sorted,
+            "a 1000-element shuffle should move something"
+        );
     }
 
     #[test]
@@ -453,7 +456,10 @@ mod tests {
         }
         for (i, &w) in weights.iter().enumerate() {
             let observed = counts[i] as f64 / N as f64;
-            assert!((observed - w).abs() < 0.005, "bucket {i}: {observed} vs {w}");
+            assert!(
+                (observed - w).abs() < 0.005,
+                "bucket {i}: {observed} vs {w}"
+            );
         }
     }
 }

@@ -7,10 +7,10 @@
 //! something, because there is no shared code path that could make both wrong in
 //! the same direction.
 
-use crate::params::{EpidemicParams, Layer};
-use crate::rng::{streams, Pcg32};
-use crate::sim::draw_ticks;
 use crate::DT_DAYS;
+use crate::params::{EpidemicParams, Layer};
+use crate::rng::{Pcg32, streams};
+use crate::sim::draw_ticks;
 
 /// Per-contact transmissibility `T`: the probability that an infected agent
 /// eventually infects a given susceptible neighbour on `layer`, integrated over
@@ -144,7 +144,11 @@ pub fn multiplex_reproduction_number(
     let mut matrix = [[0.0f64; N]; N];
     for (i, row) in matrix.iter_mut().enumerate() {
         for (j, cell) in row.iter_mut().enumerate() {
-            let degree = if i == j { excess_degree[j] } else { mean_degree[j] };
+            let degree = if i == j {
+                excess_degree[j]
+            } else {
+                mean_degree[j]
+            };
             *cell = transmissibility[j] * degree.max(0.0);
         }
     }
@@ -382,7 +386,10 @@ mod tests {
         let base = EpidemicParams::single_layer(0.1);
         for (target, excess) in [(1.5, 9.0), (2.5, 9.0), (1.2, 30.0), (3.0, 4.0)] {
             let beta = solve_beta_for_r0(&base, Layer::Community, excess, target, 60_000, 5);
-            let probe = EpidemicParams { beta, ..base.clone() };
+            let probe = EpidemicParams {
+                beta,
+                ..base.clone()
+            };
             let achieved = reproduction_number(
                 expected_transmissibility(&probe, Layer::Community, 60_000, 5),
                 excess,
@@ -404,7 +411,11 @@ mod tests {
             let mean_degree = 10.0;
             // Poisson degrees by summing Bernoulli trials over a large n.
             let degrees: Vec<u32> = (0..60_000)
-                .map(|_| (0..2_000).filter(|_| rng.bernoulli(mean_degree / 2_000.0)).count() as u32)
+                .map(|_| {
+                    (0..2_000)
+                        .filter(|_| rng.bernoulli(mean_degree / 2_000.0))
+                        .count() as u32
+                })
                 .collect();
             let transmissibility = r0 / mean_degree;
             let outbreak = outbreak_probability(&degrees, transmissibility);
@@ -433,10 +444,8 @@ mod tests {
         let excess = [1.0, 9.5, 9.0];
 
         let combined = multiplex_reproduction_number(transmissibility, mean, excess);
-        let workplace_only =
-            multiplex_reproduction_number([0.0, 0.1, 0.0], mean, excess);
-        let community_only =
-            multiplex_reproduction_number([0.0, 0.0, 0.2], mean, excess);
+        let workplace_only = multiplex_reproduction_number([0.0, 0.1, 0.0], mean, excess);
+        let community_only = multiplex_reproduction_number([0.0, 0.0, 0.2], mean, excess);
         let naive_sum = workplace_only + community_only;
 
         assert!(
@@ -477,8 +486,11 @@ mod tests {
         degrees.extend(std::iter::repeat_n(200u32, 1_000));
 
         let mean_degree = degrees.iter().map(|&d| d as f64).sum::<f64>() / degrees.len() as f64;
-        let mean_square =
-            degrees.iter().map(|&d| (d as f64) * (d as f64)).sum::<f64>() / degrees.len() as f64;
+        let mean_square = degrees
+            .iter()
+            .map(|&d| (d as f64) * (d as f64))
+            .sum::<f64>()
+            / degrees.len() as f64;
         let excess = (mean_square - mean_degree) / mean_degree;
 
         // Pick T so the branching factor is a solidly supercritical 2.5.
@@ -490,7 +502,10 @@ mod tests {
             outbreak < well_mixed * 0.5,
             "outbreak probability {outbreak} should be far below the well-mixed {well_mixed}"
         );
-        assert!(outbreak > 0.0, "a supercritical epidemic must sometimes establish");
+        assert!(
+            outbreak > 0.0,
+            "a supercritical epidemic must sometimes establish"
+        );
     }
 
     /// A longer infectious period must mean a larger R₀ at fixed β.

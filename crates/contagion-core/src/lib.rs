@@ -24,8 +24,8 @@ pub use intervention::{
 };
 pub use network::ContactNetwork;
 pub use params::{
-    CommunityParams, CommunityTopology, EpidemicParams, GammaSpec, HouseholdParams, Layer,
-    NetworkParams, SimulationParams, WorkplaceParams, LAYER_COUNT,
+    CommunityParams, CommunityTopology, EpidemicParams, GammaSpec, HouseholdParams, LAYER_COUNT,
+    Layer, NetworkParams, SimulationParams, WorkplaceParams,
 };
 pub use rng::Pcg32;
 pub use sim::{Simulation, State, TickRecord};

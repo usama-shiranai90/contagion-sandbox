@@ -1,4 +1,5 @@
 import { Sandbox, SimConfig, history_stride } from '@wasm';
+import type { SecondaryCaseSummary } from '../components/SecondaryCases';
 import { AgentRenderer } from '../render/renderer';
 import { applyScenario, type Scenario } from './scenario';
 import { WasmViews } from './wasm';
@@ -360,6 +361,30 @@ export class Engine {
       vaccinated: this.series.latest?.vaccinated ?? 0,
       detected: this.series.latest?.detected ?? 0,
     });
+  }
+
+  /**
+   * Summary of the secondary-case distribution over completed cases.
+   *
+   * Aggregation happens inside wasm, so this copies a dozen integers rather
+   * than one per case; at 100,000 agents the raw array would be a 400 kB copy.
+   * Returns `null` before a simulation exists.
+   */
+  secondaryCaseSummary(maxBin = 10): SecondaryCaseSummary | null {
+    if (!this.sandbox) return null;
+    const stats = this.sandbox.secondary_case_stats();
+    const dispersion = stats[3] ?? -1;
+    return {
+      count: stats[0] ?? 0,
+      mean: stats[1] ?? 0,
+      variance: stats[2] ?? 0,
+      // The core reports -1 where the sample is underdispersed and the negative
+      // binomial does not apply.
+      dispersion: dispersion < 0 ? null : dispersion,
+      zeroShare: stats[4] ?? 0,
+      topDecileShare: stats[5] ?? 0,
+      histogram: Array.from(this.sandbox.secondary_case_histogram(maxBin)),
+    };
   }
 
   /** Fraction of the population currently infectious. */
