@@ -1,0 +1,26 @@
+{
+  "name": "contagion-sandbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Interactive agent-based epidemic simulator on realistic contact-network topology.",
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "build:wasm": "wasm-pack build crates/contagion-wasm --target web --out-dir pkg --release",
+    "build:wasm:dev": "wasm-pack build crates/contagion-wasm --target web --out-dir pkg --dev",
+    "dev": "npm run build:wasm:dev && vite",
+    "dev:web": "vite",
+    "build": "npm run build:wasm && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test:core": "cargo test --release",
+    "lint:core": "cargo clippy --all-targets -- -D warnings"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "@types/node": "^26.1.2",
+    "preact": "^10.29.7",
+    "typescript": "^7.0.2",
+    "vite": "^8.2.0"
+  }
+}
