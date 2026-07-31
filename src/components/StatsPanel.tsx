@@ -62,6 +62,21 @@ export function StatsPanel({ stats }: { stats: EngineStats | null }) {
         </dl>
       </section>
 
+      {(stats.vaccinated > 0 || stats.detected > 0 || stats.isolated > 0) && (
+        <section class="section">
+          <h2>Interventions</h2>
+          <dl class="readouts">
+            <Readout label="Doses given" value={stats.vaccinated.toLocaleString()} />
+            <Readout label="Cases detected" value={stats.detected.toLocaleString()} />
+            <Readout
+              label="Currently confined"
+              value={stats.isolated.toLocaleString()}
+              hint="Isolated cases plus traced contacts"
+            />
+          </dl>
+        </section>
+      )}
+
       <section class="section">
         <h2>Performance</h2>
         <dl class="readouts">

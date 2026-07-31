@@ -30,6 +30,9 @@ export interface HistoryRow {
   asymptomatic: number;
   recovered: number;
   newInfections: number;
+  isolated: number;
+  vaccinated: number;
+  detected: number;
 }
 
 export interface EngineStats {
@@ -57,6 +60,12 @@ export interface EngineStats {
   communityR0: number;
   meanDegrees: Float64Array;
   communityExcessDegree: number;
+  /** Agents currently isolated or quarantined. */
+  isolated: number;
+  /** Cumulative doses administered. */
+  vaccinated: number;
+  /** Cumulative symptomatic cases detected by surveillance. */
+  detected: number;
 }
 
 /** Outcome of a synchronous throughput measurement. */
@@ -81,6 +90,10 @@ export class TimeSeries {
   infectious: number[] = [];
   recovered: number[] = [];
   incidence: number[] = [];
+  isolated: number[] = [];
+
+  /** Latest row, for readouts that do not need the whole series. */
+  latest: HistoryRow | null = null;
 
   clear(): void {
     this.days = [];
@@ -89,6 +102,8 @@ export class TimeSeries {
     this.infectious = [];
     this.recovered = [];
     this.incidence = [];
+    this.isolated = [];
+    this.latest = null;
   }
 
   push(row: HistoryRow, ticksPerDay: number): void {
@@ -98,6 +113,8 @@ export class TimeSeries {
     this.infectious.push(row.presymptomatic + row.symptomatic + row.asymptomatic);
     this.recovered.push(row.recovered);
     this.incidence.push(row.newInfections);
+    this.isolated.push(row.isolated);
+    this.latest = row;
   }
 }
 
@@ -311,6 +328,9 @@ export class Engine {
         asymptomatic: flat[offset + 5]!,
         recovered: flat[offset + 6]!,
         newInfections: flat[offset + 7]!,
+        isolated: flat[offset + 8]!,
+        vaccinated: flat[offset + 9]!,
+        detected: flat[offset + 10]!,
       };
       this.series.push(row, this.ticksPerDay);
       this.nextHistoryTick = row.tick + 1;
@@ -336,6 +356,9 @@ export class Engine {
       communityR0: this.sandbox.community_reproduction_number,
       meanDegrees: this.sandbox.mean_degrees(),
       communityExcessDegree: this.sandbox.community_excess_degree,
+      isolated: this.series.latest?.isolated ?? 0,
+      vaccinated: this.series.latest?.vaccinated ?? 0,
+      detected: this.series.latest?.detected ?? 0,
     });
   }
 

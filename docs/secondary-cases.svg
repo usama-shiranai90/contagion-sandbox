@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 430" width="760" height="430" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif">
+<rect width="760" height="430" fill="#0d1117"/>
+<text x="64" y="30" fill="#e6edf3" font-size="17" font-weight="600">Superspreading is a property of the network, not the pathogen</text>
+<text x="64" y="52" fill="#8b949e" font-size="12.5">How many people each infected agent went on to infect. R₀ is 2.5 on both networks.</text>
+<text x="64" y="70" fill="#8b949e" font-size="12.5">Every agent is equally infectious by construction — all the skew comes from contact structure.</text>
+<line x1="64" y1="352.0" x2="736.0" y2="352.0" stroke="#30363d" stroke-width="1"/>
+<text x="54.0" y="356.0" fill="#8b949e" font-size="11" text-anchor="end">0%</text>
+<line x1="64" y1="290.0" x2="736.0" y2="290.0" stroke="#30363d" stroke-width="1"/>
+<text x="54.0" y="294.0" fill="#8b949e" font-size="11" text-anchor="end">14%</text>
+<line x1="64" y1="228.0" x2="736.0" y2="228.0" stroke="#30363d" stroke-width="1"/>
+<text x="54.0" y="232.0" fill="#8b949e" font-size="11" text-anchor="end">28%</text>
+<line x1="64" y1="166.0" x2="736.0" y2="166.0" stroke="#30363d" stroke-width="1"/>
+<text x="54.0" y="170.0" fill="#8b949e" font-size="11" text-anchor="end">42%</text>
+<line x1="64" y1="104.0" x2="736.0" y2="104.0" stroke="#30363d" stroke-width="1"/>
+<text x="54.0" y="108.0" fill="#8b949e" font-size="11" text-anchor="end">55%</text>
+<rect x="70.5" y="258.6" width="19.5" height="93.4" fill="#8b949e" rx="1.5"/>
+<rect x="126.5" y="239.2" width="19.5" height="112.8" fill="#8b949e" rx="1.5"/>
+<rect x="182.5" y="260.9" width="19.5" height="91.1" fill="#8b949e" rx="1.5"/>
+<rect x="238.5" y="288.1" width="19.5" height="63.9" fill="#8b949e" rx="1.5"/>
+<rect x="294.5" y="311.1" width="19.5" height="40.9" fill="#8b949e" rx="1.5"/>
+<rect x="350.5" y="328.8" width="19.5" height="23.2" fill="#8b949e" rx="1.5"/>
+<rect x="406.5" y="340.9" width="19.5" height="11.1" fill="#8b949e" rx="1.5"/>
+<rect x="462.5" y="345.5" width="19.5" height="6.5" fill="#8b949e" rx="1.5"/>
+<rect x="518.5" y="349.3" width="19.5" height="2.7" fill="#8b949e" rx="1.5"/>
+<rect x="574.5" y="351.1" width="19.5" height="0.9" fill="#8b949e" rx="1.5"/>
+<rect x="630.5" y="351.3" width="19.5" height="0.7" fill="#8b949e" rx="1.5"/>
+<rect x="686.5" y="351.8" width="19.5" height="0.2" fill="#8b949e" rx="1.5"/>
+<rect x="92.0" y="104.0" width="19.5" height="248.0" fill="#f0883e" rx="1.5"/>
+<rect x="148.0" y="244.8" width="19.5" height="107.2" fill="#f0883e" rx="1.5"/>
+<rect x="204.0" y="312.9" width="19.5" height="39.1" fill="#f0883e" rx="1.5"/>
+<rect x="260.0" y="332.9" width="19.5" height="19.1" fill="#f0883e" rx="1.5"/>
+<rect x="316.0" y="342.7" width="19.5" height="9.3" fill="#f0883e" rx="1.5"/>
+<rect x="372.0" y="346.8" width="19.5" height="5.2" fill="#f0883e" rx="1.5"/>
+<rect x="428.0" y="348.3" width="19.5" height="3.7" fill="#f0883e" rx="1.5"/>
+<rect x="484.0" y="349.6" width="19.5" height="2.4" fill="#f0883e" rx="1.5"/>
+<rect x="540.0" y="350.1" width="19.5" height="1.9" fill="#f0883e" rx="1.5"/>
+<rect x="596.0" y="350.5" width="19.5" height="1.5" fill="#f0883e" rx="1.5"/>
+<rect x="652.0" y="350.8" width="19.5" height="1.2" fill="#f0883e" rx="1.5"/>
+<rect x="708.0" y="343.2" width="19.5" height="8.8" fill="#f0883e" rx="1.5"/>
+<text x="92.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">0</text>
+<text x="148.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">1</text>
+<text x="204.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">2</text>
+<text x="260.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">3</text>
+<text x="316.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">4</text>
+<text x="372.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">5</text>
+<text x="428.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">6</text>
+<text x="484.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">7</text>
+<text x="540.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">8</text>
+<text x="596.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">9</text>
+<text x="652.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">10</text>
+<text x="708.0" y="370.0" fill="#8b949e" font-size="11" text-anchor="middle">11+</text>
+<text x="400.0" y="392.0" fill="#8b949e" font-size="12" text-anchor="middle">people infected by one case</text>
+<rect x="64" y="69.0" width="11" height="11" fill="#8b949e" rx="2"/>
+<text x="81.0" y="78.0" fill="#e6edf3" font-size="12">Erdős–Rényi (homogeneous) — k = 3.46, 21% infected nobody, top 10% caused 29% of infections</text>
+<rect x="64" y="86.0" width="11" height="11" fill="#f0883e" rx="2"/>
+<text x="81.0" y="95.0" fill="#e6edf3" font-size="12">Barabási–Albert (scale-free) — k = 0.06, 55% infected nobody, top 10% caused 68% of infections</text>
+</svg>

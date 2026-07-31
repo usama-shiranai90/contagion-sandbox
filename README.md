@@ -26,10 +26,20 @@ the browser.
 | M0 | Build pipeline skeleton | ✅ complete |
 | M1 | Headless core: graph generators, CSR adjacency, SEIR dynamics, seeded RNG | ✅ complete |
 | M2 | WebGL2 rendering, 100k agents at ≥60 ticks/sec | ✅ complete |
-| M3 | Interventions and controls | ⬜ next |
-| M4 | Shareable permalinks, scenarios, docs | ⬜ |
+| M3 | Interventions and controls | ✅ complete |
+| M4 | Shareable permalinks, scenarios, docs | ⬜ next |
 
-Two results worth pulling out:
+Three results worth pulling out:
+
+**Superspreading falls out of the structure.** Holding R₀ at 2.5 on both
+networks, the negative-binomial dispersion of secondary cases is 3.46 on a
+homogeneous graph and **0.059** on a scale-free one, where 55% of cases infect
+nobody and the top decile causes 68% of all infections. Every agent in the model
+is equally infectious by construction — none of that skew is put in by hand.
+
+**Where doses go matters more than how many.** At identical coverage, efficacy
+and R₀, degree-targeted vaccination cuts infections by 8.8% on a homogeneous
+network and **94.4%** on a scale-free one.
 
 **The model is right.** On an Erdős–Rényi contact network the simulated attack
 rate matches the transcendental final-size relation `1 − R∞ = exp(−R₀·R∞)` to

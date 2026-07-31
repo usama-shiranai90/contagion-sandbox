@@ -163,6 +163,73 @@ body {
   font-weight: 600;
 }
 
+/* -- sidebar tabs --------------------------------------------------------- */
+
+.tabs {
+  display: flex;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.6rem 0.5rem;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab--active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.tab__badge {
+  min-width: 1.25rem;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #06121f;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.25rem;
+}
+
+.note {
+  margin: 0 0 0.85rem;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.note--warn {
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  color: var(--warn);
+}
+
+.subgroup {
+  padding-left: 0.6rem;
+  border-left: 2px solid var(--line);
+  margin-bottom: 0.85rem;
+}
+
 .transport {
   display: flex;
   gap: 0.5rem;

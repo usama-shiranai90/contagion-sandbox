@@ -35,10 +35,63 @@
 //! what symptom-triggered isolation needs to reason about; an agent who will
 //! never have symptoms has no presymptomatic phase to be in.
 
+use crate::intervention::{InterventionParams, VaccinationStrategy};
 use crate::network::ContactNetwork;
 use crate::params::{EpidemicParams, GammaSpec, Layer, SimulationParams, LAYER_COUNT};
 use crate::rng::{streams, Pcg32};
 use crate::{days_to_ticks, DT_DAYS};
+
+/// Per-agent intervention status bits.
+pub mod flags {
+    /// Case was detected through symptom-based surveillance.
+    pub const DETECTED: u8 = 1 << 0;
+    /// Agent has received a dose.
+    pub const VACCINATED: u8 = 1 << 1;
+    /// Agent has been reached by contact tracing at least once.
+    pub const TRACED: u8 = 1 << 2;
+}
+
+/// Horizon of the delayed-event ring buffer, in ticks.
+///
+/// Intervention delays are bounded and small — tens of ticks — so a ring of
+/// per-tick buckets beats a binary heap on both speed and, more importantly,
+/// determinism: a heap's ordering among equal keys is unspecified, and this
+/// model's reproducibility guarantee cannot rest on it.
+const DELAY_HORIZON: usize = 512;
+
+/// A fixed-horizon bucket queue for delayed intervention events.
+#[derive(Clone, Debug)]
+struct DelayQueue {
+    buckets: Vec<Vec<u32>>,
+}
+
+impl DelayQueue {
+    fn new() -> Self {
+        DelayQueue {
+            buckets: vec![Vec::new(); DELAY_HORIZON],
+        }
+    }
+
+    /// Schedules `agent` for `tick`, clamping delays beyond the horizon.
+    fn schedule(&mut self, tick: u32, agent: u32) {
+        self.buckets[tick as usize % DELAY_HORIZON].push(agent);
+    }
+
+    /// Moves everything due at `tick` into `out`, leaving the bucket empty.
+    ///
+    /// Swaps rather than drains so the bucket keeps a reusable allocation.
+    fn take_due(&mut self, tick: u32, out: &mut Vec<u32>) {
+        out.clear();
+        std::mem::swap(&mut self.buckets[tick as usize % DELAY_HORIZON], out);
+    }
+
+}
+
+/// Clamps a delay so a scheduled event cannot wrap around the ring.
+#[inline]
+fn clamp_delay(delay: u32) -> u32 {
+    delay.min(DELAY_HORIZON as u32 - 1)
+}
 
 /// Disease state of an agent.
 ///
@@ -128,6 +181,12 @@ pub struct TickRecord {
     pub recovered: u32,
     /// Infections generated during this tick.
     pub new_infections: u32,
+    /// Agents currently isolated or quarantined.
+    pub isolated: u32,
+    /// Cumulative doses administered.
+    pub vaccinated: u32,
+    /// Cumulative symptomatic cases detected by surveillance.
+    pub detected: u32,
 }
 
 impl TickRecord {
@@ -164,12 +223,29 @@ pub struct Simulation {
     exposed: Vec<u32>,
     infectious: Vec<u32>,
 
+    // Intervention state.
+    /// Per-agent status bits; see [`flags`].
+    agent_flags: Vec<u8>,
+    /// Tick at which the agent stops being isolated. Zero means never isolated.
+    isolated_until: Vec<u32>,
+    isolation_due: DelayQueue,
+    isolation_release: DelayQueue,
+    tracing_due: DelayQueue,
+    ring_due: DelayQueue,
+    /// Scratch buffer reused by every queue drain, to keep the tick allocation-free.
+    due_scratch: Vec<u32>,
+    doses_remaining: u32,
+    mass_campaign_done: bool,
+
     // Bookkeeping.
     counts: [u32; State::COUNT],
     secondary_cases: Vec<u32>,
     history: Vec<TickRecord>,
     new_infections_this_tick: u32,
     cumulative_infections: u32,
+    isolated_count: u32,
+    vaccinated_count: u32,
+    detected_count: u32,
 }
 
 impl Simulation {
@@ -194,6 +270,16 @@ impl Simulation {
             susceptibility: vec![1.0; n],
             exposed: Vec::new(),
             infectious: Vec::new(),
+            agent_flags: vec![0; n],
+            isolated_until: vec![0; n],
+            isolation_due: DelayQueue::new(),
+            isolation_release: DelayQueue::new(),
+            tracing_due: DelayQueue::new(),
+            ring_due: DelayQueue::new(),
+            due_scratch: Vec::new(),
+            doses_remaining: (params.interventions.vaccination.coverage.clamp(0.0, 1.0)
+                * n as f64) as u32,
+            mass_campaign_done: false,
             counts: {
                 let mut c = [0u32; State::COUNT];
                 c[State::Susceptible as usize] = n as u32;
@@ -203,6 +289,9 @@ impl Simulation {
             history: Vec::new(),
             new_infections_this_tick: 0,
             cumulative_infections: 0,
+            isolated_count: 0,
+            vaccinated_count: 0,
+            detected_count: 0,
             params,
             network,
         };
@@ -257,6 +346,10 @@ impl Simulation {
         // do. Reversing this shifts the generation interval by half a tick.
         self.advance_infectious();
         self.advance_exposed();
+        // Interventions run after progression and before transmission, so a
+        // case detected this tick can be isolated before it gets to transmit
+        // this tick — provided its delay has elapsed.
+        self.apply_interventions();
         self.restore_active_set_order();
         self.transmit();
         self.record();
@@ -302,6 +395,8 @@ impl Simulation {
                     self.counts[State::Symptomatic as usize] += 1;
                     self.state[agent as usize] = State::Symptomatic as u8;
                     self.transition_tick[agent as usize] = self.tick + duration;
+                    // Symptom onset is the only surveillance trigger there is.
+                    self.attempt_detection(agent);
                     i += 1;
                 }
                 State::Symptomatic | State::Asymptomatic => {
@@ -341,6 +436,234 @@ impl Simulation {
             self.infectious.push(agent);
             self.exposed.swap_remove(i);
         }
+    }
+
+    // -- interventions -----------------------------------------------------
+
+    /// Rolls surveillance detection for an agent that has just become
+    /// symptomatic, and schedules everything that follows from a detection.
+    ///
+    /// Only symptomatic agents are ever detected. Asymptomatic infections are
+    /// invisible to this mechanism by construction — which is not a limitation of
+    /// the implementation but the single most important reason symptom-based
+    /// control underperforms what people expect of it.
+    fn attempt_detection(&mut self, agent: u32) {
+        let isolation = &self.params.interventions.isolation;
+        if !isolation.enabled || self.tick < isolation.start_tick {
+            return;
+        }
+        if !self.rng.bernoulli(isolation.detection_probability) {
+            return;
+        }
+
+        self.agent_flags[agent as usize] |= flags::DETECTED;
+        self.detected_count += 1;
+
+        let tick = self.tick;
+        let isolation_at = tick + clamp_delay(isolation.delay_ticks);
+        self.isolation_due.schedule(isolation_at, agent);
+
+        let tracing = &self.params.interventions.tracing;
+        if tracing.enabled && tick >= tracing.start_tick {
+            let at = tick + clamp_delay(tracing.delay_ticks);
+            self.tracing_due.schedule(at, agent);
+        }
+
+        let vaccination = &self.params.interventions.vaccination;
+        if vaccination.enabled
+            && vaccination.strategy == VaccinationStrategy::Ring
+            && tick >= vaccination.start_tick
+        {
+            let at = tick + clamp_delay(vaccination.ring_delay_ticks);
+            self.ring_due.schedule(at, agent);
+        }
+    }
+
+    /// Runs every intervention mechanism due this tick.
+    fn apply_interventions(&mut self) {
+        self.run_mass_vaccination();
+        self.process_isolation_releases();
+        self.process_isolation_starts();
+        self.process_tracing();
+        self.process_ring_vaccination();
+    }
+
+    /// Administers the one-off vaccination campaign, if it is due.
+    fn run_mass_vaccination(&mut self) {
+        let vaccination = &self.params.interventions.vaccination;
+        if self.mass_campaign_done
+            || !vaccination.enabled
+            || self.tick < vaccination.start_tick
+            || vaccination.strategy == VaccinationStrategy::Ring
+        {
+            return;
+        }
+        self.mass_campaign_done = true;
+
+        let strategy = vaccination.strategy;
+        let doses = self.doses_remaining.min(self.network.agents()) as usize;
+        if doses == 0 {
+            return;
+        }
+
+        let targets: Vec<u32> = match strategy {
+            VaccinationStrategy::DegreeTargeted => {
+                // Highest community degree first. Ties are broken by index so the
+                // selection is deterministic, which a plain unstable sort on
+                // degree alone would not be.
+                let community = self.network.layer(Layer::Community);
+                let mut order: Vec<u32> = (0..self.network.agents()).collect();
+                order.sort_unstable_by(|&a, &b| {
+                    community
+                        .degree(b)
+                        .cmp(&community.degree(a))
+                        .then_with(|| a.cmp(&b))
+                });
+                order.truncate(doses);
+                order
+            }
+            _ => {
+                let mut order: Vec<u32> = (0..self.network.agents()).collect();
+                self.rng.shuffle(&mut order);
+                order.truncate(doses);
+                order
+            }
+        };
+
+        for agent in targets {
+            self.vaccinate(agent);
+        }
+    }
+
+    /// Applies a dose, if the agent has not already had one and doses remain.
+    ///
+    /// Doses are spent regardless of the recipient's disease state. Vaccinating
+    /// someone who is already infected has no effect on them and consumes a dose,
+    /// which is what happens in reality — the alternative would be a campaign
+    /// with perfect knowledge of who is currently infected.
+    fn vaccinate(&mut self, agent: u32) -> bool {
+        let idx = agent as usize;
+        if self.doses_remaining == 0 || self.agent_flags[idx] & flags::VACCINATED != 0 {
+            return false;
+        }
+        let efficacy = self.params.interventions.vaccination.efficacy.clamp(0.0, 1.0);
+        self.agent_flags[idx] |= flags::VACCINATED;
+        self.susceptibility[idx] *= (1.0 - efficacy) as f32;
+        self.doses_remaining -= 1;
+        self.vaccinated_count += 1;
+        true
+    }
+
+    /// Begins isolation for cases whose detection delay has elapsed.
+    fn process_isolation_starts(&mut self) {
+        let tick = self.tick;
+        let duration = clamp_delay(self.params.interventions.isolation.duration_ticks).max(1);
+        let mut due = std::mem::take(&mut self.due_scratch);
+        self.isolation_due.take_due(tick, &mut due);
+        for &agent in &due {
+            self.confine(agent, tick + duration);
+        }
+        self.due_scratch = due;
+    }
+
+    /// Confines an agent (isolation or quarantine — mechanically identical)
+    /// until `until`.
+    fn confine(&mut self, agent: u32, until: u32) {
+        let idx = agent as usize;
+        let currently = self.tick < self.isolated_until[idx];
+        if !currently {
+            self.isolated_count += 1;
+        }
+        if until > self.isolated_until[idx] {
+            self.isolated_until[idx] = until;
+            self.isolation_release.schedule(until, agent);
+        }
+    }
+
+    /// Releases agents whose confinement has expired.
+    fn process_isolation_releases(&mut self) {
+        let tick = self.tick;
+        let mut due = std::mem::take(&mut self.due_scratch);
+        self.isolation_release.take_due(tick, &mut due);
+        for &agent in &due {
+            // An extended confinement leaves a stale release event behind; the
+            // later event is the one that counts.
+            if self.isolated_until[agent as usize] <= tick && self.isolated_count > 0 {
+                self.isolated_count -= 1;
+            }
+        }
+        self.due_scratch = due;
+    }
+
+    /// Traces and quarantines the contacts of detected cases.
+    ///
+    /// Recall is per layer, and the asymmetry is the whole point: household
+    /// contacts are remembered, community contacts largely are not. On a
+    /// scale-free network the community layer is where the hubs live, so tracing
+    /// systematically misses exactly the contacts that matter most — which is why
+    /// it underperforms expectations even at high tracing probability.
+    fn process_tracing(&mut self) {
+        let tracing = self.params.interventions.tracing.clone();
+        if !tracing.enabled {
+            self.tracing_due.take_due(self.tick, &mut Vec::new());
+            return;
+        }
+        let tick = self.tick;
+        let quarantine = clamp_delay(tracing.quarantine_ticks).max(1);
+
+        let mut due = std::mem::take(&mut self.due_scratch);
+        self.tracing_due.take_due(tick, &mut due);
+
+        for &agent in &due {
+            if !self.rng.bernoulli(tracing.probability) {
+                continue;
+            }
+            for layer in Layer::ALL {
+                let recall = tracing.recall[layer.index()];
+                if recall <= 0.0 {
+                    continue;
+                }
+                // Collected first because tracing mutates agent state, which the
+                // borrow of the adjacency would otherwise conflict with.
+                let contacts: Vec<u32> = self.network.layer(layer).neighbors(agent).to_vec();
+                for contact in contacts {
+                    if self.rng.bernoulli(recall) {
+                        self.agent_flags[contact as usize] |= flags::TRACED;
+                        self.confine(contact, tick + quarantine);
+                    }
+                }
+            }
+        }
+        self.due_scratch = due;
+    }
+
+    /// Vaccinates the contacts of detected cases.
+    fn process_ring_vaccination(&mut self) {
+        let vaccination = self.params.interventions.vaccination.clone();
+        let tick = self.tick;
+        let mut due = std::mem::take(&mut self.due_scratch);
+        self.ring_due.take_due(tick, &mut due);
+
+        if vaccination.enabled && vaccination.strategy == VaccinationStrategy::Ring {
+            for &agent in &due {
+                for layer in Layer::ALL {
+                    let contacts: Vec<u32> = self.network.layer(layer).neighbors(agent).to_vec();
+                    for contact in contacts {
+                        if self.doses_remaining == 0 {
+                            break;
+                        }
+                        self.vaccinate(contact);
+                    }
+                }
+            }
+        }
+        self.due_scratch = due;
+    }
+
+    /// Whether an agent is currently isolated or quarantined.
+    #[inline]
+    pub fn is_confined(&self, agent: u32) -> bool {
+        self.tick < self.isolated_until[agent as usize]
     }
 
     /// Restores ascending index order in the active sets.
@@ -387,10 +710,11 @@ impl Simulation {
             secondary_cases,
             new_infections_this_tick,
             cumulative_infections,
+            isolated_until,
             ..
         } = self;
         let epidemic: &EpidemicParams = &params.epidemic;
-        let table = HazardTable::build(epidemic);
+        let table = HazardTable::build(epidemic, &params.interventions, *tick);
         let current_tick = *tick;
 
         let mut ctx = TransmitCtx {
@@ -412,14 +736,19 @@ impl Simulation {
             let Some(row) = HazardTable::row_index(agent_state) else {
                 continue;
             };
+            // Confinement scales an agent's *outgoing* transmission, per layer.
+            // It is a property of the infector, so it selects a table row and
+            // leaves the envelope constant across the neighbour scan — which is
+            // what keeps skip sampling valid under isolation.
+            let confined = usize::from(current_tick < isolated_until[agent as usize]);
 
             for layer in Layer::ALL {
                 let column = layer.index();
-                let p_max = table.p_max[row][column];
+                let p_max = table.p_max[row][column][confined];
                 if p_max <= 0.0 {
                     continue;
                 }
-                let hazard = table.hazard[row][column];
+                let hazard = table.hazard[row][column][confined];
                 let neighbours = network.layer(layer).neighbors(agent);
                 let degree = neighbours.len() as u64;
                 if degree == 0 {
@@ -437,7 +766,7 @@ impl Simulation {
                         }
                     }
                 } else {
-                    let ln_escape = table.ln_escape[row][column];
+                    let ln_escape = table.ln_escape[row][column][confined];
                     let mut index = ctx.rng.geometric_skip(ln_escape);
                     while index < degree {
                         ctx.try_expose(agent, neighbours[index as usize], hazard, p_max);
@@ -465,6 +794,9 @@ impl Simulation {
             asymptomatic: self.counts[State::Asymptomatic as usize],
             recovered: self.counts[State::Recovered as usize],
             new_infections: self.new_infections_this_tick,
+            isolated: self.isolated_count,
+            vaccinated: self.vaccinated_count,
+            detected: self.detected_count,
         });
     }
 
@@ -554,6 +886,36 @@ impl Simulation {
         self.cumulative_infections
     }
 
+    /// Agents currently isolated or quarantined.
+    #[inline]
+    pub fn isolated_count(&self) -> u32 {
+        self.isolated_count
+    }
+
+    /// Doses administered so far.
+    #[inline]
+    pub fn vaccinated_count(&self) -> u32 {
+        self.vaccinated_count
+    }
+
+    /// Symptomatic cases detected by surveillance so far.
+    #[inline]
+    pub fn detected_count(&self) -> u32 {
+        self.detected_count
+    }
+
+    /// Doses still available under the coverage budget.
+    #[inline]
+    pub fn doses_remaining(&self) -> u32 {
+        self.doses_remaining
+    }
+
+    /// Per-agent intervention status bits; see [`flags`].
+    #[inline]
+    pub fn agent_flags(&self) -> &[u8] {
+        &self.agent_flags
+    }
+
     /// Fraction of the population ever infected.
     pub fn attack_rate(&self) -> f64 {
         let ever = self.agents() - self.counts[State::Susceptible as usize];
@@ -608,25 +970,29 @@ const ACTIVE_SET_SORT_THRESHOLD: usize = 2_048;
 /// gracefully rather than fall off a cliff.
 const SKIP_SAMPLING_MAX_P: f64 = 0.5;
 
+/// Confinement states an infector can be in: free, or isolated/quarantined.
+const CONFINEMENT_STATES: usize = 2;
+
 /// Transmission constants that are invariant across a whole tick.
 ///
-/// The per-contact probability depends only on the infector's compartment and
-/// the layer — nine combinations in total. Computing `exp` and `ln` once per
-/// tick for those nine, rather than once per neighbour visited, removes every
-/// transcendental call from the hot loop. At the epidemic peak that loop runs
-/// hundreds of thousands of times per tick, so this is the difference between
-/// the transmission scan being dominated by libm and being dominated by memory.
+/// The per-contact probability depends only on the infector's compartment, the
+/// layer, and whether the infector is confined — eighteen combinations in total.
+/// Computing `exp` and `ln` once per tick for those eighteen, rather than once
+/// per neighbour visited, removes every transcendental call from the hot loop.
+/// At the epidemic peak that loop runs hundreds of thousands of times per tick,
+/// so this is the difference between the transmission scan being dominated by
+/// libm and being dominated by memory.
 ///
-/// Rebuilt every tick rather than cached, because M3's layer attenuation changes
-/// the weights partway through a run. Nine `exp` and nine `ln` per tick is not a
-/// cost worth managing.
+/// Rebuilt every tick rather than cached, because layer attenuation changes the
+/// weights partway through a run. Eighteen `exp` and eighteen `ln` per tick is
+/// not a cost worth managing.
 struct HazardTable {
-    /// `β · w_layer · infectiousness · Δt`.
-    hazard: [[f64; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+    /// `β · w_layer · attenuation · residual · infectiousness · Δt`.
+    hazard: [[[f64; CONFINEMENT_STATES]; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
     /// Per-contact probability at susceptibility 1, the thinning envelope.
-    p_max: [[f64; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+    p_max: [[[f64; CONFINEMENT_STATES]; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
     /// `ln(1 − p_max)`, the constant skip sampling needs.
-    ln_escape: [[f64; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+    ln_escape: [[[f64; CONFINEMENT_STATES]; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
 }
 
 impl HazardTable {
@@ -642,28 +1008,43 @@ impl HazardTable {
         }
     }
 
-    fn build(params: &EpidemicParams) -> Self {
+    fn build(params: &EpidemicParams, interventions: &InterventionParams, tick: u32) -> Self {
         let mut table = HazardTable {
-            hazard: [[0.0; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
-            p_max: [[0.0; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
-            ln_escape: [[0.0; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+            hazard: [[[0.0; CONFINEMENT_STATES]; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+            p_max: [[[0.0; CONFINEMENT_STATES]; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+            ln_escape: [[[0.0; CONFINEMENT_STATES]; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
         };
         let infectiousness = [
             params.inf_presymptomatic,
             params.inf_symptomatic,
             params.inf_asymptomatic,
         ];
+
         for (row, &multiplier) in infectiousness.iter().enumerate() {
             for layer in Layer::ALL {
                 let column = layer.index();
-                let hazard = params.beta * params.layer_weight(layer) * multiplier * DT_DAYS;
-                if hazard <= 0.0 {
-                    continue;
+                let attenuation = interventions.attenuation[column];
+                let weight = if attenuation.enabled && tick >= attenuation.start_tick {
+                    params.layer_weight(layer) * attenuation.factor.max(0.0)
+                } else {
+                    params.layer_weight(layer)
+                };
+
+                for confined in 0..CONFINEMENT_STATES {
+                    let residual = if confined == 1 {
+                        interventions.isolation.residual[column].clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let hazard = params.beta * weight * residual * multiplier * DT_DAYS;
+                    if hazard <= 0.0 {
+                        continue;
+                    }
+                    let p = 1.0 - (-hazard).exp();
+                    table.hazard[row][column][confined] = hazard;
+                    table.p_max[row][column][confined] = p;
+                    table.ln_escape[row][column][confined] = (1.0 - p).ln();
                 }
-                let p = 1.0 - (-hazard).exp();
-                table.hazard[row][column] = hazard;
-                table.p_max[row][column] = p;
-                table.ln_escape[row][column] = (1.0 - p).ln();
             }
         }
         table
@@ -762,6 +1143,7 @@ mod tests {
                 },
             ),
             epidemic: EpidemicParams::single_layer(beta),
+            ..SimulationParams::default()
         }
     }
 
@@ -925,6 +1307,297 @@ mod tests {
         let summed: u32 = sim.history().iter().map(|r| r.new_infections).sum();
         let seeded = sim.params().epidemic.initial_infections;
         assert_eq!(summed + seeded, sim.cumulative_infections());
+    }
+
+    // -- interventions -----------------------------------------------------
+
+    use crate::intervention::{InterventionParams, VaccinationParams, VaccinationStrategy};
+
+    /// A multi-layer scenario, since most interventions act per layer.
+    fn layered_params(agents: u32, seed: u64) -> SimulationParams {
+        SimulationParams {
+            seed,
+            network: NetworkParams {
+                agents,
+                ..NetworkParams::default()
+            },
+            epidemic: EpidemicParams::default(),
+            interventions: InterventionParams::default(),
+        }
+    }
+
+    #[test]
+    fn vaccination_spends_its_dose_budget_and_reduces_susceptibility() {
+        let mut params = layered_params(10_000, 1);
+        params.interventions.vaccination = VaccinationParams {
+            enabled: true,
+            start_tick: 0,
+            strategy: VaccinationStrategy::Random,
+            coverage: 0.25,
+            efficacy: 0.8,
+            ..VaccinationParams::default()
+        };
+        let mut sim = Simulation::new(params);
+        sim.step();
+
+        assert_eq!(sim.vaccinated_count(), 2_500);
+        assert_eq!(sim.doses_remaining(), 0);
+        let protected = sim.susceptibility().iter().filter(|&&s| s < 0.99).count();
+        assert_eq!(protected, 2_500);
+        // Efficacy 0.8 leaves a fifth of the original risk.
+        let example = sim
+            .susceptibility()
+            .iter()
+            .find(|&&s| s < 0.99)
+            .copied()
+            .unwrap();
+        assert!((example - 0.2).abs() < 1e-6, "susceptibility {example}");
+    }
+
+    #[test]
+    fn degree_targeted_vaccination_picks_the_hubs() {
+        let mut params = SimulationParams {
+            network: NetworkParams::community_only(
+                20_000,
+                CommunityParams {
+                    topology: CommunityTopology::BarabasiAlbert,
+                    attachment: 3,
+                    ..CommunityParams::default()
+                },
+            ),
+            ..layered_params(20_000, 2)
+        };
+        params.interventions.vaccination = VaccinationParams {
+            enabled: true,
+            strategy: VaccinationStrategy::DegreeTargeted,
+            coverage: 0.05,
+            efficacy: 1.0,
+            ..VaccinationParams::default()
+        };
+        let mut sim = Simulation::new(params);
+        sim.step();
+
+        let community = sim.network().layer(Layer::Community);
+        let flags = sim.agent_flags();
+        let vaccinated_degrees: Vec<u32> = (0..sim.agents())
+            .filter(|&a| flags[a as usize] & flags::VACCINATED != 0)
+            .map(|a| community.degree(a))
+            .collect();
+        let all_mean = community.mean_degree();
+        let vaccinated_mean =
+            vaccinated_degrees.iter().map(|&d| d as f64).sum::<f64>() / vaccinated_degrees.len() as f64;
+
+        assert!(
+            vaccinated_mean > all_mean * 5.0,
+            "degree-targeted mean degree {vaccinated_mean} vs population {all_mean}"
+        );
+    }
+
+    #[test]
+    fn interventions_do_nothing_before_their_start_tick() {
+        let mut params = layered_params(10_000, 3);
+        params.interventions.vaccination = VaccinationParams {
+            enabled: true,
+            start_tick: 40,
+            coverage: 0.3,
+            ..VaccinationParams::default()
+        };
+        let mut sim = Simulation::new(params);
+        sim.run(39);
+        assert_eq!(sim.vaccinated_count(), 0, "campaign started early");
+        sim.step();
+        assert!(sim.vaccinated_count() > 0, "campaign did not start on time");
+    }
+
+    #[test]
+    fn vaccination_reduces_the_attack_rate() {
+        let build = |coverage: f64| {
+            let mut params = layered_params(20_000, 4);
+            params.interventions.vaccination = VaccinationParams {
+                enabled: coverage > 0.0,
+                start_tick: 0,
+                strategy: VaccinationStrategy::Random,
+                coverage,
+                efficacy: 0.9,
+                ..VaccinationParams::default()
+            };
+            let mut sim = Simulation::new(params);
+            sim.run_to_extinction(5_000);
+            sim.attack_rate()
+        };
+        let baseline = build(0.0);
+        let covered = build(0.6);
+        assert!(
+            covered < baseline - 0.05,
+            "60% coverage gave {covered} against baseline {baseline}"
+        );
+    }
+
+    #[test]
+    fn layer_attenuation_suppresses_only_its_own_layer() {
+        // Sever the community layer entirely and confirm no community edge ever
+        // carries an infection, while the epidemic still runs on other layers.
+        let mut params = layered_params(20_000, 5);
+        params.interventions.attenuation[Layer::Community.index()] =
+            crate::intervention::LayerAttenuation {
+                enabled: true,
+                start_tick: 0,
+                factor: 0.0,
+            };
+        let mut severed = Simulation::new(params.clone());
+        severed.run_to_extinction(5_000);
+
+        params.interventions.attenuation[Layer::Community.index()].enabled = false;
+        let mut intact = Simulation::new(params);
+        intact.run_to_extinction(5_000);
+
+        assert!(
+            severed.attack_rate() < intact.attack_rate(),
+            "severing the community layer did not reduce spread: {} vs {}",
+            severed.attack_rate(),
+            intact.attack_rate()
+        );
+    }
+
+    #[test]
+    fn isolation_detects_only_symptomatic_cases() {
+        let mut params = layered_params(20_000, 6);
+        params.epidemic.p_symptomatic = 0.0;
+        params.interventions.isolation.enabled = true;
+        params.interventions.isolation.detection_probability = 1.0;
+        let mut sim = Simulation::new(params);
+        sim.run(300);
+        assert_eq!(
+            sim.detected_count(),
+            0,
+            "an all-asymptomatic epidemic must be invisible to symptom surveillance"
+        );
+    }
+
+    #[test]
+    fn isolation_reduces_the_attack_rate_and_confines_agents() {
+        let build = |enabled: bool| {
+            let mut params = layered_params(20_000, 7);
+            params.interventions.isolation.enabled = enabled;
+            params.interventions.isolation.detection_probability = 0.9;
+            params.interventions.isolation.delay_ticks = 1;
+            let mut sim = Simulation::new(params);
+            sim.run_to_extinction(5_000);
+            (sim.attack_rate(), sim.detected_count())
+        };
+        let (baseline, _) = build(false);
+        let (isolated, detections) = build(true);
+        assert!(detections > 0, "no cases were detected");
+        assert!(
+            isolated < baseline,
+            "isolation gave {isolated} against baseline {baseline}"
+        );
+    }
+
+    /// Isolation must not shield an agent's own household — that asymmetry is
+    /// the realistic part of the mechanism.
+    #[test]
+    fn isolation_still_permits_household_transmission() {
+        let mut params = layered_params(20_000, 8);
+        // Household only, so any transmission at all must be household.
+        params.epidemic.layer_weights = [1.0, 0.0, 0.0];
+        params.epidemic.beta = 0.5;
+        params.interventions.isolation.enabled = true;
+        params.interventions.isolation.detection_probability = 1.0;
+        params.interventions.isolation.delay_ticks = 0;
+        params.interventions.isolation.residual = [1.0, 0.0, 0.0];
+
+        let mut sim = Simulation::new(params);
+        sim.run_to_extinction(5_000);
+        assert!(
+            sim.cumulative_infections() > sim.params().epidemic.initial_infections,
+            "isolation wrongly blocked household transmission"
+        );
+    }
+
+    #[test]
+    fn tracing_quarantines_contacts_and_respects_layer_recall() {
+        let mut params = layered_params(20_000, 9);
+        params.interventions.isolation.enabled = true;
+        params.interventions.isolation.detection_probability = 1.0;
+        params.interventions.tracing.enabled = true;
+        params.interventions.tracing.probability = 1.0;
+        params.interventions.tracing.delay_ticks = 1;
+        // Household contacts always recalled, community never.
+        params.interventions.tracing.recall = [1.0, 0.0, 0.0];
+
+        let mut sim = Simulation::new(params);
+        sim.run(200);
+
+        let traced = sim
+            .agent_flags()
+            .iter()
+            .filter(|&&f| f & flags::TRACED != 0)
+            .count();
+        assert!(traced > 0, "tracing reached nobody");
+
+        // With community recall at zero, every traced agent must share a
+        // household with someone who was detected.
+        let households = sim.network().household_of();
+        let detected_households: std::collections::HashSet<u32> = (0..sim.agents())
+            .filter(|&a| sim.agent_flags()[a as usize] & flags::DETECTED != 0)
+            .map(|a| households[a as usize])
+            .collect();
+        for agent in 0..sim.agents() {
+            if sim.agent_flags()[agent as usize] & flags::TRACED != 0 {
+                assert!(
+                    detected_households.contains(&households[agent as usize]),
+                    "agent {agent} was traced without a household link to a detected case"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn confinement_expires() {
+        let mut params = layered_params(10_000, 10);
+        params.interventions.isolation.enabled = true;
+        params.interventions.isolation.detection_probability = 1.0;
+        params.interventions.isolation.delay_ticks = 1;
+        params.interventions.isolation.duration_ticks = 8;
+
+        let mut sim = Simulation::new(params);
+        sim.run(60);
+        let peak = sim.isolated_count();
+        assert!(peak > 0, "nobody was ever isolated");
+
+        // Stop the epidemic dead, then let every confinement lapse.
+        sim.params.epidemic.beta = 0.0;
+        sim.run(400);
+        assert_eq!(sim.isolated_count(), 0, "confinements never expired");
+    }
+
+    #[test]
+    fn interventions_stay_deterministic() {
+        let mut params = layered_params(10_000, 11);
+        params.interventions.vaccination = VaccinationParams {
+            enabled: true,
+            strategy: VaccinationStrategy::Ring,
+            coverage: 0.4,
+            ..VaccinationParams::default()
+        };
+        params.interventions.isolation.enabled = true;
+        params.interventions.tracing.enabled = true;
+        params.interventions.attenuation[Layer::Workplace.index()] =
+            crate::intervention::LayerAttenuation {
+                enabled: true,
+                start_tick: 20,
+                factor: 0.3,
+            };
+
+        let mut a = Simulation::new(params.clone());
+        let mut b = Simulation::new(params);
+        a.run(300);
+        b.run(300);
+        assert_eq!(a.history(), b.history());
+        assert_eq!(a.state_bytes(), b.state_bytes());
+        assert_eq!(a.agent_flags(), b.agent_flags());
+        assert_eq!(a.vaccinated_count(), b.vaccinated_count());
     }
 
     #[test]

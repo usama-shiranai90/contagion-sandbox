@@ -42,6 +42,7 @@ fn base_params(topology: CommunityTopology) -> SimulationParams {
             ..NetworkParams::default()
         },
         epidemic: EpidemicParams::default(),
+        ..SimulationParams::default()
     }
 }
 

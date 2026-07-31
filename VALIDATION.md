@@ -22,11 +22,18 @@ path that could make both wrong in the same direction.
 | 1 | Well-mixed final size `1 − R∞ = exp(−R₀·R∞)` | ✅ agrees to 4 decimal places |
 | 2 | Configuration-model epidemic threshold at `R₀ = 1` | ✅ threshold located exactly; establishment probability within 0.03 |
 | 3 | Generator correctness (BA exponent, WS crossover, ER Poisson) | ✅ |
-| 4 | Overdispersion / superspreading signature | ⬜ arrives with M3 |
+| 4 | Overdispersion / superspreading signature | ✅ dispersion `k` = 0.06 on scale-free vs 3.46 on homogeneous |
 | 5 | Determinism | ✅ bit-identical across all four topologies |
 
 Environment for the numbers below: Rust 1.97.1, `x86_64-pc-windows-gnu`,
-`--release` (opt-level 3, LTO, codegen-units 1). Total suite runtime ≈ 60 s.
+`--release` (opt-level 3, LTO, codegen-units 1). Total suite runtime ≈ 125 s.
+
+Figures are regenerated from live simulation runs rather than screenshotted, so
+they cannot drift away from the model:
+
+```bash
+cargo run --release --example figures
+```
 
 ---
 
@@ -205,6 +212,90 @@ baseline the other three topologies are interesting relative to.
 
 ---
 
+## 4. Overdispersion and superspreading
+
+**Claim.** On a scale-free contact layer the secondary-case distribution is
+strongly overdispersed — most infections infect nobody, a few infect many — and
+the negative-binomial dispersion parameter `k` is well below 1.
+
+**Setup.** 100,000 agents, community layer only, 4 seeds pooled per topology.
+**R₀ is held at 2.5 on every topology** by solving for β from each network's
+measured excess degree. Without that, part of any difference would simply be a
+transmissibility difference rather than a structural one.
+
+![Secondary-case distribution](docs/secondary-cases.svg)
+
+| topology | cases | mean | variance | NB `k` | infected nobody | top 10% caused |
+| --- | --- | --- | --- | --- | --- | --- |
+| Erdős–Rényi | 8,230 | 2.049 | 3.264 | 3.457 | 20.9% | 28.8% |
+| Barabási–Albert | 8,038 | 1.470 | **38.254** | **0.059** | 55.4% | **68.0%** |
+| Configuration (γ = 2.3) | 8,096 | 1.503 | 16.398 | 0.152 | 63.2% | — |
+
+At identical R₀, the scale-free variance is **26× its mean** while the
+homogeneous one is 1.6×. Over half of scale-free cases infect nobody at all, and
+the top decile of cases causes more than two-thirds of all onward infection.
+
+**Nothing in the model assigns individual infectiousness.** Every agent in a
+given compartment is exactly as infectious as every other. All of the skew above
+comes from the contact structure — which is the point, and is precisely what a
+fully-mixed model cannot produce: mass-action mixing yields Poisson offspring,
+for which `k → ∞` and superspreading does not exist as a phenomenon.
+
+### Caveats
+
+- Only agents who have finished being infectious have a complete count, so the
+  sample is necessarily drawn from the earlier part of the epidemic. Runs stop on
+  a target of 2,000 completed cases, with an attack-rate ceiling of 50%.
+- The stopping rule counts *completed cases* rather than attack rate, because the
+  two are not interchangeable across topologies: a scale-free epidemic reaches
+  any given attack rate far faster and would supply a much smaller sample.
+- Some depletion bias is unavoidable and runs in a **conservative** direction: it
+  hits high-degree agents hardest, since their neighbours are infected soonest,
+  so it understates overdispersion. The true skew is larger than the table shows.
+
+---
+
+## M3 acceptance — targeted versus random vaccination
+
+**Claim.** Degree-targeted vaccination beats random by a wide margin on a
+scale-free network, and by much less on a homogeneous one.
+
+**Setup.** 50,000 agents, community layer only, 20% of the population vaccinated
+at 95% efficacy, R₀ held at 3.0 on both networks, mean of 6 seeds.
+
+![Vaccination strategy by topology](docs/vaccination-strategy.svg)
+
+| topology | no vaccine | random | degree-targeted | proportional reduction |
+| --- | --- | --- | --- | --- |
+| Erdős–Rényi | 0.9414 | 0.7432 | 0.6782 | **8.8%** |
+| Barabási–Albert | 0.2815 | 0.1509 | 0.0084 | **94.4%** |
+
+Same dose budget, same efficacy, same R₀. Targeting is worth **10.7× more** on
+the scale-free network. The corollary is the uncomfortable one: a policy
+evaluated on a fully-mixed model would conclude that targeting barely matters.
+
+### Two things this test had to get right
+
+**Compare proportional reductions, not percentage points.** At a fixed R₀ the two
+networks sit at very different points relative to their own epidemic potential —
+note the baselines of 0.94 and 0.28 — so a gap of 0.05 means something quite
+different in each. Absolute differences are not comparable here.
+
+**Seed heavily enough to remove the establishment confound.** With a handful of
+index cases the scale-free runs are dominated by whether the outbreak established
+at all, since a randomly chosen index case is nearly always low-degree (see
+validation 2). The test seeds 200 cases so that it measures the intervention
+rather than establishment luck.
+
+An earlier version of this test used a fixed β rather than a fixed R₀ and found
+targeting performing *worse* than random. That was not a bug in the model: β =
+0.30 put the attack rate at 99.6% with no vaccine, deep into the saturated
+regime where every allocation is equally futile. The same trap is why the
+application's default β is set to produce a ~60% attack rate rather than a
+near-total one.
+
+---
+
 ## 5. Determinism
 
 Identical seed and parameters produce a **bit-identical** run: the full
@@ -234,7 +325,6 @@ that promise is false.
 
 ## Known limitations of this suite
 
-- **Test 4 (overdispersion) is not yet implemented.** It lands with M3.
 - The final-size and threshold tests use single-layer networks. Closed-form
   network results assume one locally tree-like graph; household cliques are
   neither single-layer nor tree-like, so the multiplex configuration is validated

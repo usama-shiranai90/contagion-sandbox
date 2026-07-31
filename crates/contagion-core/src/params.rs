@@ -336,6 +336,7 @@ pub struct SimulationParams {
     pub seed: u64,
     pub network: NetworkParams,
     pub epidemic: EpidemicParams,
+    pub interventions: crate::intervention::InterventionParams,
 }
 
 impl Default for SimulationParams {
@@ -344,6 +345,7 @@ impl Default for SimulationParams {
             seed: 1,
             network: NetworkParams::default(),
             epidemic: EpidemicParams::default(),
+            interventions: crate::intervention::InterventionParams::default(),
         }
     }
 }

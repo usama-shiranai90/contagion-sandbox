@@ -22,6 +22,10 @@
 //! run — but the JavaScript side re-checks buffer identity rather than relying
 //! on that.
 
+use contagion_core::intervention::{
+    InterventionParams, IsolationParams, LayerAttenuation, TracingParams, VaccinationParams,
+    VaccinationStrategy,
+};
 use contagion_core::network::ContactNetwork;
 use contagion_core::params::{
     CommunityParams, CommunityTopology, EpidemicParams, GammaSpec, HouseholdParams, Layer,
@@ -55,7 +59,7 @@ pub fn history_stride() -> u32 {
     HISTORY_STRIDE as u32
 }
 
-const HISTORY_STRIDE: usize = 8;
+const HISTORY_STRIDE: usize = 11;
 
 /// Every parameter of a run, as a flat struct of primitives.
 ///
@@ -107,6 +111,43 @@ pub struct SimConfig {
     pub inf_symptomatic: f64,
     pub inf_asymptomatic: f64,
     pub initial_infections: u32,
+
+    // -- interventions ----------------------------------------------------
+    pub vax_enabled: bool,
+    pub vax_start_tick: u32,
+    /// [`VaccinationStrategy`] discriminant.
+    pub vax_strategy: u8,
+    pub vax_coverage: f64,
+    pub vax_efficacy: f64,
+    pub vax_ring_delay_ticks: u32,
+
+    /// Layer weight multipliers. 1.0 leaves the layer untouched, and a value
+    /// below 1.0 is what enables the attenuation — there is no separate flag,
+    /// because "enabled at factor 1.0" and "disabled" are the same thing.
+    pub att_household_factor: f64,
+    pub att_household_start_tick: u32,
+    pub att_workplace_factor: f64,
+    pub att_workplace_start_tick: u32,
+    pub att_community_factor: f64,
+    pub att_community_start_tick: u32,
+
+    pub iso_enabled: bool,
+    pub iso_start_tick: u32,
+    pub iso_detection_probability: f64,
+    pub iso_delay_ticks: u32,
+    pub iso_duration_ticks: u32,
+    pub iso_residual_household: f64,
+    pub iso_residual_workplace: f64,
+    pub iso_residual_community: f64,
+
+    pub trace_enabled: bool,
+    pub trace_start_tick: u32,
+    pub trace_probability: f64,
+    pub trace_delay_ticks: u32,
+    pub trace_recall_household: f64,
+    pub trace_recall_workplace: f64,
+    pub trace_recall_community: f64,
+    pub trace_quarantine_ticks: u32,
 }
 
 impl Default for SimConfig {
@@ -115,6 +156,10 @@ impl Default for SimConfig {
         let epidemic = EpidemicParams::default();
         let workplace = WorkplaceParams::default();
         let community = CommunityParams::default();
+        let interventions = InterventionParams::default();
+        let vaccination = &interventions.vaccination;
+        let isolation = &interventions.isolation;
+        let tracing = &interventions.tracing;
         SimConfig {
             agents: network.agents,
             seed: 1.0,
@@ -149,6 +194,38 @@ impl Default for SimConfig {
             inf_symptomatic: epidemic.inf_symptomatic,
             inf_asymptomatic: epidemic.inf_asymptomatic,
             initial_infections: epidemic.initial_infections,
+
+            vax_enabled: vaccination.enabled,
+            vax_start_tick: vaccination.start_tick,
+            vax_strategy: vaccination.strategy as u8,
+            vax_coverage: vaccination.coverage,
+            vax_efficacy: vaccination.efficacy,
+            vax_ring_delay_ticks: vaccination.ring_delay_ticks,
+
+            att_household_factor: 1.0,
+            att_household_start_tick: 0,
+            att_workplace_factor: 1.0,
+            att_workplace_start_tick: 0,
+            att_community_factor: 1.0,
+            att_community_start_tick: 0,
+
+            iso_enabled: isolation.enabled,
+            iso_start_tick: isolation.start_tick,
+            iso_detection_probability: isolation.detection_probability,
+            iso_delay_ticks: isolation.delay_ticks,
+            iso_duration_ticks: isolation.duration_ticks,
+            iso_residual_household: isolation.residual[0],
+            iso_residual_workplace: isolation.residual[1],
+            iso_residual_community: isolation.residual[2],
+
+            trace_enabled: tracing.enabled,
+            trace_start_tick: tracing.start_tick,
+            trace_probability: tracing.probability,
+            trace_delay_ticks: tracing.delay_ticks,
+            trace_recall_household: tracing.recall[0],
+            trace_recall_workplace: tracing.recall[1],
+            trace_recall_community: tracing.recall[2],
+            trace_quarantine_ticks: tracing.quarantine_ticks,
         }
     }
 }
@@ -220,11 +297,70 @@ impl SimConfig {
         }
     }
 
+    fn strategy_enum(&self) -> VaccinationStrategy {
+        match self.vax_strategy {
+            1 => VaccinationStrategy::DegreeTargeted,
+            2 => VaccinationStrategy::Ring,
+            _ => VaccinationStrategy::Random,
+        }
+    }
+
+    fn intervention_params(&self) -> InterventionParams {
+        let attenuation = |factor: f64, start_tick: u32| LayerAttenuation {
+            // A factor of 1.0 means "no attenuation", which is the same thing as
+            // disabled; there is no separate flag to keep consistent with it.
+            enabled: factor < 1.0,
+            start_tick,
+            factor,
+        };
+
+        InterventionParams {
+            vaccination: VaccinationParams {
+                enabled: self.vax_enabled,
+                start_tick: self.vax_start_tick,
+                strategy: self.strategy_enum(),
+                coverage: self.vax_coverage,
+                efficacy: self.vax_efficacy,
+                ring_delay_ticks: self.vax_ring_delay_ticks,
+            },
+            attenuation: [
+                attenuation(self.att_household_factor, self.att_household_start_tick),
+                attenuation(self.att_workplace_factor, self.att_workplace_start_tick),
+                attenuation(self.att_community_factor, self.att_community_start_tick),
+            ],
+            isolation: IsolationParams {
+                enabled: self.iso_enabled,
+                start_tick: self.iso_start_tick,
+                detection_probability: self.iso_detection_probability,
+                delay_ticks: self.iso_delay_ticks,
+                duration_ticks: self.iso_duration_ticks,
+                residual: [
+                    self.iso_residual_household,
+                    self.iso_residual_workplace,
+                    self.iso_residual_community,
+                ],
+            },
+            tracing: TracingParams {
+                enabled: self.trace_enabled,
+                start_tick: self.trace_start_tick,
+                probability: self.trace_probability,
+                delay_ticks: self.trace_delay_ticks,
+                recall: [
+                    self.trace_recall_household,
+                    self.trace_recall_workplace,
+                    self.trace_recall_community,
+                ],
+                quarantine_ticks: self.trace_quarantine_ticks,
+            },
+        }
+    }
+
     fn simulation_params(&self) -> SimulationParams {
         SimulationParams {
             seed: self.seed.max(0.0) as u64,
             network: self.network_params(),
             epidemic: self.epidemic_params(),
+            interventions: self.intervention_params(),
         }
     }
 }
@@ -339,10 +475,9 @@ impl Sandbox {
 
     /// Timeseries rows from `from_tick` onward, flattened.
     ///
-    /// Eight fields per row: tick, S, E, I_pre, I_sym, I_asym, R, new
-    /// infections. Only the rows the caller has not already seen are returned,
-    /// so a frame that advanced four ticks copies 128 bytes rather than the
-    /// whole history.
+    /// Eleven fields per row, in the order laid out below. Only the rows the
+    /// caller has not already seen are returned, so a frame that advanced four
+    /// ticks copies a couple of hundred bytes rather than the whole history.
     #[wasm_bindgen]
     pub fn history_since(&self, from_tick: u32) -> Vec<u32> {
         let history = self.sim.history();
@@ -361,6 +496,9 @@ impl Sandbox {
                 row.asymptomatic,
                 row.recovered,
                 row.new_infections,
+                row.isolated,
+                row.vaccinated,
+                row.detected,
             ]);
         }
         out

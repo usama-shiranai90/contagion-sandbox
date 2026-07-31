@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { ticks_per_day } from '@wasm';
 import { EpidemicChart } from './chart/curve';
 import { ControlPanel } from './components/ControlPanel';
+import { InterventionPanel } from './components/InterventionPanel';
 import { StatsPanel } from './components/StatsPanel';
 import { AgentRenderer } from './render/renderer';
 import { benchmarkScenario, formatReports, fullBenchmark } from './sim/benchmark';
+import { assertConstantsMatchWasm } from './sim/constants';
 import { Engine, type EngineStats } from './sim/engine';
 import { DEFAULT_SCENARIO, type Scenario } from './sim/scenario';
 import { initWasm } from './sim/wasm';
@@ -58,6 +60,15 @@ export function App() {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [ticksPerFrame, setTicksPerFrame] = useState(4);
+  const [tab, setTab] = useState<'model' | 'interventions'>('model');
+
+  const activeInterventions =
+    (scenario.vaxEnabled ? 1 : 0) +
+    (scenario.isoEnabled ? 1 : 0) +
+    (scenario.traceEnabled ? 1 : 0) +
+    (scenario.attHouseholdFactor < 1 ? 1 : 0) +
+    (scenario.attWorkplaceFactor < 1 ? 1 : 0) +
+    (scenario.attCommunityFactor < 1 ? 1 : 0);
 
   // -- one-time setup ------------------------------------------------------
   useEffect(() => {
@@ -67,6 +78,8 @@ export function App() {
       try {
         await initWasm();
         if (cancelled) return;
+        // Guard the constants the UI mirrors from the core against drift.
+        assertConstantsMatchWasm(ticks_per_day());
 
         const canvas = canvasRef.current;
         const chartHost = chartHostRef.current;
@@ -246,17 +259,41 @@ export function App() {
         </div>
 
         <aside class="sidebar">
-          <ControlPanel
-            scenario={scenario}
-            running={running}
-            busy={busy}
-            ticksPerFrame={ticksPerFrame}
-            onChange={patchScenario}
-            onTicksPerFrame={handleTicksPerFrame}
-            onPlayPause={handlePlayPause}
-            onStep={handleStep}
-            onReset={handleReset}
-          />
+          <div class="tabs" role="tablist">
+            <button
+              role="tab"
+              aria-selected={tab === 'model'}
+              class={tab === 'model' ? 'tab tab--active' : 'tab'}
+              onClick={() => setTab('model')}
+            >
+              Model
+            </button>
+            <button
+              role="tab"
+              aria-selected={tab === 'interventions'}
+              class={tab === 'interventions' ? 'tab tab--active' : 'tab'}
+              onClick={() => setTab('interventions')}
+            >
+              Interventions
+              {activeInterventions > 0 && <span class="tab__badge">{activeInterventions}</span>}
+            </button>
+          </div>
+
+          {tab === 'model' ? (
+            <ControlPanel
+              scenario={scenario}
+              running={running}
+              busy={busy}
+              ticksPerFrame={ticksPerFrame}
+              onChange={patchScenario}
+              onTicksPerFrame={handleTicksPerFrame}
+              onPlayPause={handlePlayPause}
+              onStep={handleStep}
+              onReset={handleReset}
+            />
+          ) : (
+            <InterventionPanel scenario={scenario} onChange={patchScenario} />
+          )}
           <StatsPanel stats={stats} />
         </aside>
       </div>

@@ -68,7 +68,59 @@ export interface Scenario {
   infSymptomatic: number;
   infAsymptomatic: number;
   initialInfections: number;
+
+  // -- interventions ------------------------------------------------------
+  vaxEnabled: boolean;
+  vaxStartTick: number;
+  vaxStrategy: VaccinationStrategy;
+  vaxCoverage: number;
+  vaxEfficacy: number;
+  vaxRingDelayTicks: number;
+
+  /** Layer weight multipliers; 1 leaves the layer untouched. */
+  attHouseholdFactor: number;
+  attHouseholdStartTick: number;
+  attWorkplaceFactor: number;
+  attWorkplaceStartTick: number;
+  attCommunityFactor: number;
+  attCommunityStartTick: number;
+
+  isoEnabled: boolean;
+  isoStartTick: number;
+  isoDetectionProbability: number;
+  isoDelayTicks: number;
+  isoDurationTicks: number;
+  isoResidualHousehold: number;
+  isoResidualWorkplace: number;
+  isoResidualCommunity: number;
+
+  traceEnabled: boolean;
+  traceStartTick: number;
+  traceProbability: number;
+  traceDelayTicks: number;
+  traceRecallHousehold: number;
+  traceRecallWorkplace: number;
+  traceRecallCommunity: number;
+  traceQuarantineTicks: number;
 }
+
+export enum VaccinationStrategy {
+  Random = 0,
+  DegreeTargeted = 1,
+  Ring = 2,
+}
+
+export const VACCINATION_LABELS: Record<VaccinationStrategy, string> = {
+  [VaccinationStrategy.Random]: 'Random',
+  [VaccinationStrategy.DegreeTargeted]: 'Degree-targeted',
+  [VaccinationStrategy.Ring]: 'Ring (contacts of cases)',
+};
+
+export const VACCINATION_SLUGS: Record<VaccinationStrategy, string> = {
+  [VaccinationStrategy.Random]: 'random',
+  [VaccinationStrategy.DegreeTargeted]: 'degree',
+  [VaccinationStrategy.Ring]: 'ring',
+};
 
 /**
  * Defaults mirroring `contagion_core::params`.
@@ -95,7 +147,10 @@ export const DEFAULT_SCENARIO: Scenario = {
   workplaceContacts: 10,
   workplaceRewire: 0.1,
 
-  beta: 0.12,
+  // Chosen so the default run infects roughly 60% of the population. Higher
+  // values saturate: at 97% infected every intervention looks equally futile,
+  // because there is no headroom left for any of them to work in.
+  beta: 0.05,
   weightHousehold: 1,
   weightWorkplace: 0.35,
   weightCommunity: 0.2,
@@ -112,6 +167,42 @@ export const DEFAULT_SCENARIO: Scenario = {
   infSymptomatic: 1,
   infAsymptomatic: 0.5,
   initialInfections: 10,
+
+  vaxEnabled: false,
+  vaxStartTick: 0,
+  vaxStrategy: VaccinationStrategy.Random,
+  vaxCoverage: 0.3,
+  vaxEfficacy: 0.8,
+  vaxRingDelayTicks: 2,
+
+  attHouseholdFactor: 1,
+  attHouseholdStartTick: 0,
+  attWorkplaceFactor: 1,
+  attWorkplaceStartTick: 0,
+  attCommunityFactor: 1,
+  attCommunityStartTick: 0,
+
+  isoEnabled: false,
+  isoStartTick: 0,
+  isoDetectionProbability: 0.5,
+  isoDelayTicks: 4,
+  isoDurationTicks: 40,
+  // Household residual is 1.0 on purpose: isolating at home does not protect
+  // the people you live with.
+  isoResidualHousehold: 1,
+  isoResidualWorkplace: 0.1,
+  isoResidualCommunity: 0.1,
+
+  traceEnabled: false,
+  traceStartTick: 0,
+  traceProbability: 0.8,
+  traceDelayTicks: 4,
+  // You know who you live with, mostly know who you work with, and do not know
+  // who stood near you on a train.
+  traceRecallHousehold: 0.95,
+  traceRecallWorkplace: 0.5,
+  traceRecallCommunity: 0.05,
+  traceQuarantineTicks: 40,
 };
 
 /** Writes a scenario into a wasm config object, mutating it in place. */
@@ -151,6 +242,38 @@ export function applyScenario(config: SimConfig, scenario: Scenario): SimConfig 
   config.inf_symptomatic = scenario.infSymptomatic;
   config.inf_asymptomatic = scenario.infAsymptomatic;
   config.initial_infections = scenario.initialInfections;
+
+  config.vax_enabled = scenario.vaxEnabled;
+  config.vax_start_tick = scenario.vaxStartTick;
+  config.vax_strategy = scenario.vaxStrategy;
+  config.vax_coverage = scenario.vaxCoverage;
+  config.vax_efficacy = scenario.vaxEfficacy;
+  config.vax_ring_delay_ticks = scenario.vaxRingDelayTicks;
+
+  config.att_household_factor = scenario.attHouseholdFactor;
+  config.att_household_start_tick = scenario.attHouseholdStartTick;
+  config.att_workplace_factor = scenario.attWorkplaceFactor;
+  config.att_workplace_start_tick = scenario.attWorkplaceStartTick;
+  config.att_community_factor = scenario.attCommunityFactor;
+  config.att_community_start_tick = scenario.attCommunityStartTick;
+
+  config.iso_enabled = scenario.isoEnabled;
+  config.iso_start_tick = scenario.isoStartTick;
+  config.iso_detection_probability = scenario.isoDetectionProbability;
+  config.iso_delay_ticks = scenario.isoDelayTicks;
+  config.iso_duration_ticks = scenario.isoDurationTicks;
+  config.iso_residual_household = scenario.isoResidualHousehold;
+  config.iso_residual_workplace = scenario.isoResidualWorkplace;
+  config.iso_residual_community = scenario.isoResidualCommunity;
+
+  config.trace_enabled = scenario.traceEnabled;
+  config.trace_start_tick = scenario.traceStartTick;
+  config.trace_probability = scenario.traceProbability;
+  config.trace_delay_ticks = scenario.traceDelayTicks;
+  config.trace_recall_household = scenario.traceRecallHousehold;
+  config.trace_recall_workplace = scenario.traceRecallWorkplace;
+  config.trace_recall_community = scenario.traceRecallCommunity;
+  config.trace_quarantine_ticks = scenario.traceQuarantineTicks;
 
   return config;
 }

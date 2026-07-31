@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod csr;
+pub mod intervention;
 pub mod network;
 pub mod params;
 pub mod rng;
@@ -17,6 +18,10 @@ pub mod stats;
 pub mod theory;
 
 pub use csr::Csr;
+pub use intervention::{
+    InterventionParams, IsolationParams, LayerAttenuation, TracingParams, VaccinationParams,
+    VaccinationStrategy,
+};
 pub use network::ContactNetwork;
 pub use params::{
     CommunityParams, CommunityTopology, EpidemicParams, GammaSpec, HouseholdParams, Layer,
