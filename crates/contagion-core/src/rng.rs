@@ -121,6 +121,22 @@ impl Pcg32 {
         1.0 - self.unit()
     }
 
+    /// Draws a uniform `f64` in `(0, 1]` from a **single** 32-bit word.
+    ///
+    /// Half the cost of [`Pcg32::unit_positive`], at 32 bits of resolution
+    /// instead of 53. Reserved for the transmission hot loop's skip sampling,
+    /// where the coarser grid is provably harmless: the result is fed to `ln`
+    /// and divided by `ln(1−p)` to produce an integer skip distance, so the
+    /// granularity that matters is the skip, not the mantissa. The smallest
+    /// representable non-zero value is 2⁻³², nine orders of magnitude below any
+    /// per-contact probability the model produces.
+    ///
+    /// Never zero, so the logarithm is always finite.
+    #[inline]
+    pub fn unit32_positive(&mut self) -> f64 {
+        (self.next_u32() as f64 + 1.0) * (1.0 / 4_294_967_296.0)
+    }
+
     /// Returns `true` with probability `p`.
     #[inline]
     pub fn bernoulli(&mut self, p: f64) -> bool {
@@ -212,7 +228,7 @@ impl Pcg32 {
     #[inline]
     pub fn geometric_skip(&mut self, ln_1m_p: f64) -> u64 {
         debug_assert!(ln_1m_p < 0.0);
-        let u = self.unit_positive();
+        let u = self.unit32_positive();
         (u.ln() / ln_1m_p).floor() as u64
     }
 

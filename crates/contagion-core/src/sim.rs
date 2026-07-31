@@ -36,7 +36,7 @@
 //! never have symptoms has no presymptomatic phase to be in.
 
 use crate::network::ContactNetwork;
-use crate::params::{EpidemicParams, GammaSpec, Layer, SimulationParams};
+use crate::params::{EpidemicParams, GammaSpec, Layer, SimulationParams, LAYER_COUNT};
 use crate::rng::{streams, Pcg32};
 use crate::{days_to_ticks, DT_DAYS};
 
@@ -257,6 +257,7 @@ impl Simulation {
         // do. Reversing this shifts the generation interval by half a tick.
         self.advance_infectious();
         self.advance_exposed();
+        self.restore_active_set_order();
         self.transmit();
         self.record();
     }
@@ -342,7 +343,33 @@ impl Simulation {
         }
     }
 
+    /// Restores ascending index order in the active sets.
+    ///
+    /// Swap-removal is `O(1)` but it scrambles the order, and order turns out to
+    /// matter a great deal. The CSR `targets` array is around 8 MB at 100,000
+    /// agents across three layers — far past any per-core cache — and each
+    /// infectious agent's neighbour row is fetched from it every tick. Visiting
+    /// agents in scrambled order makes each of those a cold random read;
+    /// visiting them in index order makes the accesses monotonic, so the
+    /// hardware prefetcher can see them coming.
+    ///
+    /// The sort looks expensive and is not: only a few percent of the set
+    /// changes per tick, so the input is nearly sorted every time, and pdqsort
+    /// runs close to linear on nearly-sorted input. Below the threshold the
+    /// whole active set fits in cache and there is nothing to win.
+    fn restore_active_set_order(&mut self) {
+        if self.infectious.len() >= ACTIVE_SET_SORT_THRESHOLD {
+            self.infectious.sort_unstable();
+        }
+        if self.exposed.len() >= ACTIVE_SET_SORT_THRESHOLD {
+            self.exposed.sort_unstable();
+        }
+    }
+
     /// One pass of transmission from every infectious agent.
+    ///
+    /// See [`HazardTable`] and [`SKIP_SAMPLING_MAX_P`] for why this does not
+    /// simply test every neighbour.
     fn transmit(&mut self) {
         // Lifted out so the neighbour loop can borrow the other fields mutably.
         let infectious = std::mem::take(&mut self.infectious);
@@ -363,61 +390,63 @@ impl Simulation {
             ..
         } = self;
         let epidemic: &EpidemicParams = &params.epidemic;
+        let table = HazardTable::build(epidemic);
+        let current_tick = *tick;
+
+        let mut ctx = TransmitCtx {
+            rng,
+            state,
+            susceptibility,
+            transition_tick,
+            exposed,
+            counts,
+            secondary_cases,
+            epidemic,
+            tick: current_tick,
+            new_infections: new_infections_this_tick,
+            cumulative_infections,
+        };
 
         for &agent in &infectious {
-            let agent_state = State::from_u8(state[agent as usize]);
-            let infectiousness = infectiousness_of(agent_state, epidemic);
-            if infectiousness <= 0.0 {
+            let agent_state = State::from_u8(ctx.state[agent as usize]);
+            let Some(row) = HazardTable::row_index(agent_state) else {
                 continue;
-            }
+            };
 
             for layer in Layer::ALL {
-                let weight = epidemic.layer_weight(layer);
-                if weight <= 0.0 {
+                let column = layer.index();
+                let p_max = table.p_max[row][column];
+                if p_max <= 0.0 {
                     continue;
                 }
-                // Everything constant across the neighbour scan is hoisted; only
-                // the per-neighbour susceptibility stays inside.
-                let hazard = epidemic.beta * weight * infectiousness * DT_DAYS;
-                if hazard <= 0.0 {
+                let hazard = table.hazard[row][column];
+                let neighbours = network.layer(layer).neighbors(agent);
+                let degree = neighbours.len() as u64;
+                if degree == 0 {
                     continue;
                 }
 
-                // Susceptibility is 1.0 for every agent no intervention has
-                // touched, which is the overwhelming majority of them, so the
-                // exponential is loop-invariant in the common case.
-                let p_unprotected = 1.0 - (-hazard).exp();
-
-                for &neighbour in network.layer(layer).neighbors(agent) {
-                    let idx = neighbour as usize;
-                    if state[idx] != State::Susceptible as u8 {
-                        continue;
+                // The two paths of §5. Skip sampling wins overwhelmingly at the
+                // probabilities this model actually runs at, but degrades into
+                // pure bookkeeping once a contact is more likely than not to
+                // transmit, so the dense case keeps the straightforward scan.
+                if p_max >= SKIP_SAMPLING_MAX_P {
+                    for &neighbour in neighbours {
+                        if ctx.rng.bernoulli(p_max) {
+                            ctx.try_expose(agent, neighbour, hazard, p_max);
+                        }
                     }
-                    let susc = susceptibility[idx];
-                    if susc <= 0.0 {
-                        continue;
+                } else {
+                    let ln_escape = table.ln_escape[row][column];
+                    let mut index = ctx.rng.geometric_skip(ln_escape);
+                    while index < degree {
+                        ctx.try_expose(agent, neighbours[index as usize], hazard, p_max);
+                        // Saturating: on wasm32 `usize` is 32 bits, and a very
+                        // small `p` can produce a skip far beyond any degree.
+                        index = index
+                            .saturating_add(1)
+                            .saturating_add(ctx.rng.geometric_skip(ln_escape));
                     }
-                    let p = if susc >= 1.0 {
-                        p_unprotected
-                    } else {
-                        1.0 - (-hazard * susc as f64).exp()
-                    };
-                    if !rng.bernoulli(p) {
-                        continue;
-                    }
-
-                    // Exposure is committed immediately, which both prevents a
-                    // second infector reaching the same agent within one tick
-                    // and keeps the active sets consistent mid-scan.
-                    let latent = days_to_ticks(rng.gamma(epidemic.latent.shape, epidemic.latent.scale()));
-                    counts[State::Susceptible as usize] -= 1;
-                    counts[State::Exposed as usize] += 1;
-                    state[idx] = State::Exposed as u8;
-                    transition_tick[idx] = *tick + latent;
-                    exposed.push(neighbour);
-                    secondary_cases[agent as usize] += 1;
-                    *new_infections_this_tick += 1;
-                    *cumulative_infections += 1;
                 }
             }
         }
@@ -557,14 +586,152 @@ impl Simulation {
     }
 }
 
-/// Infectiousness multiplier for a state.
-#[inline]
-fn infectiousness_of(state: State, params: &EpidemicParams) -> f64 {
-    match state {
-        State::Presymptomatic => params.inf_presymptomatic,
-        State::Symptomatic => params.inf_symptomatic,
-        State::Asymptomatic => params.inf_asymptomatic,
-        _ => 0.0,
+/// Number of distinct infectious compartments.
+const INFECTIOUS_STATE_COUNT: usize = 3;
+
+/// Active-set size above which index order is restored each tick.
+///
+/// Below this the entire set — and every array it indexes — sits in cache, so
+/// the sort would be pure overhead.
+const ACTIVE_SET_SORT_THRESHOLD: usize = 2_048;
+
+/// Per-contact probability at or above which the plain neighbour scan is used
+/// instead of skip sampling.
+///
+/// Skip sampling costs roughly one draw per *proposal* plus a logarithm, while
+/// the direct scan costs one draw per *neighbour*. Skip wins whenever
+/// `p · k` proposals are cheaper than `k` draws, which is essentially always at
+/// realistic parameters — the model runs at per-contact probabilities of 0.006
+/// to 0.03 — but the constant factor per proposal is higher, so somewhere near a
+/// coin flip the direct path takes over. Both paths are implemented because a
+/// user is free to drag β somewhere absurd, and the simulator should degrade
+/// gracefully rather than fall off a cliff.
+const SKIP_SAMPLING_MAX_P: f64 = 0.5;
+
+/// Transmission constants that are invariant across a whole tick.
+///
+/// The per-contact probability depends only on the infector's compartment and
+/// the layer — nine combinations in total. Computing `exp` and `ln` once per
+/// tick for those nine, rather than once per neighbour visited, removes every
+/// transcendental call from the hot loop. At the epidemic peak that loop runs
+/// hundreds of thousands of times per tick, so this is the difference between
+/// the transmission scan being dominated by libm and being dominated by memory.
+///
+/// Rebuilt every tick rather than cached, because M3's layer attenuation changes
+/// the weights partway through a run. Nine `exp` and nine `ln` per tick is not a
+/// cost worth managing.
+struct HazardTable {
+    /// `β · w_layer · infectiousness · Δt`.
+    hazard: [[f64; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+    /// Per-contact probability at susceptibility 1, the thinning envelope.
+    p_max: [[f64; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+    /// `ln(1 − p_max)`, the constant skip sampling needs.
+    ln_escape: [[f64; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+}
+
+impl HazardTable {
+    /// Row for an infectious compartment, or `None` for a state that cannot
+    /// transmit.
+    #[inline]
+    fn row_index(state: State) -> Option<usize> {
+        match state {
+            State::Presymptomatic => Some(0),
+            State::Symptomatic => Some(1),
+            State::Asymptomatic => Some(2),
+            _ => None,
+        }
+    }
+
+    fn build(params: &EpidemicParams) -> Self {
+        let mut table = HazardTable {
+            hazard: [[0.0; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+            p_max: [[0.0; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+            ln_escape: [[0.0; LAYER_COUNT]; INFECTIOUS_STATE_COUNT],
+        };
+        let infectiousness = [
+            params.inf_presymptomatic,
+            params.inf_symptomatic,
+            params.inf_asymptomatic,
+        ];
+        for (row, &multiplier) in infectiousness.iter().enumerate() {
+            for layer in Layer::ALL {
+                let column = layer.index();
+                let hazard = params.beta * params.layer_weight(layer) * multiplier * DT_DAYS;
+                if hazard <= 0.0 {
+                    continue;
+                }
+                let p = 1.0 - (-hazard).exp();
+                table.hazard[row][column] = hazard;
+                table.p_max[row][column] = p;
+                table.ln_escape[row][column] = (1.0 - p).ln();
+            }
+        }
+        table
+    }
+}
+
+/// The subset of simulation state the transmission loop mutates.
+///
+/// Exists so the inner routine can be a method with four arguments rather than a
+/// free function with fifteen; the fields are disjoint borrows taken from
+/// `Simulation` for the duration of one `transmit` call.
+struct TransmitCtx<'a> {
+    rng: &'a mut Pcg32,
+    state: &'a mut [u8],
+    susceptibility: &'a [f32],
+    transition_tick: &'a mut [u32],
+    exposed: &'a mut Vec<u32>,
+    counts: &'a mut [u32; State::COUNT],
+    secondary_cases: &'a mut [u32],
+    epidemic: &'a EpidemicParams,
+    tick: u32,
+    new_infections: &'a mut u32,
+    cumulative_infections: &'a mut u32,
+}
+
+impl TransmitCtx<'_> {
+    /// Resolves a transmission proposal against `target`.
+    ///
+    /// The caller has already established, by whichever sampling path it used,
+    /// that a contact occurred at the envelope probability `p_max`. This applies
+    /// the two corrections the envelope ignores: the target may not be
+    /// susceptible, and it may be partially protected.
+    #[inline]
+    fn try_expose(&mut self, infector: u32, target: u32, hazard: f64, p_max: f64) {
+        let idx = target as usize;
+        if self.state[idx] != State::Susceptible as u8 {
+            return;
+        }
+        let susceptibility = self.susceptibility[idx];
+        if susceptibility <= 0.0 {
+            return;
+        }
+
+        // Thinning. Proposals are drawn at the probability an unprotected agent
+        // would face; a protected one accepts with the ratio of its true
+        // probability to that envelope. Since `p_j ≤ p_max` whenever
+        // susceptibility ≤ 1, the composition is exactly `p_j` — and for the
+        // overwhelming majority of agents, whom no intervention has touched, the
+        // ratio is 1 and no draw is needed at all.
+        if susceptibility < 1.0 {
+            let p = 1.0 - (-hazard * susceptibility as f64).exp();
+            if !self.rng.bernoulli(p / p_max) {
+                return;
+            }
+        }
+
+        // Exposure is committed immediately, which both prevents a second
+        // infector reaching the same agent within one tick and keeps the active
+        // sets consistent mid-scan.
+        let latent = draw_ticks(self.rng, self.epidemic.latent);
+        self.counts[State::Susceptible as usize] -= 1;
+        self.counts[State::Exposed as usize] += 1;
+        self.state[idx] = State::Exposed as u8;
+        self.transition_tick[idx] = self.tick + latent;
+        self.exposed.push(target);
+        self.secondary_cases[infector as usize] += 1;
+        *self.new_infections += 1;
+        *self.cumulative_infections += 1;
     }
 }
 

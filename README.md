@@ -18,23 +18,27 @@ the mechanics rather than being asserted in a caption.
 
 ## Status
 
-Early development. Milestone **M1 (headless core)** is complete: the simulation
-runs, and it is validated against closed-form epidemiological results — see
-[VALIDATION.md](VALIDATION.md). There is nothing to *look at* yet; rendering is
-M2.
+Milestone **M2** is complete: 100,000 agents simulate and render interactively in
+the browser.
 
 | Milestone | Scope | State |
 | --- | --- | --- |
 | M0 | Build pipeline skeleton | ✅ complete |
 | M1 | Headless core: graph generators, CSR adjacency, SEIR dynamics, seeded RNG | ✅ complete |
-| M2 | WebGL2 rendering, 100k agents at ≥60 ticks/sec | ⬜ next |
-| M3 | Interventions and controls | ⬜ |
+| M2 | WebGL2 rendering, 100k agents at ≥60 ticks/sec | ✅ complete |
+| M3 | Interventions and controls | ⬜ next |
 | M4 | Shareable permalinks, scenarios, docs | ⬜ |
 
-The headline validation result: on an Erdős–Rényi contact network the simulated
-attack rate matches the transcendental final-size relation
-`1 − R∞ = exp(−R₀·R∞)` to four decimal places, and on a power-law network the
-epidemic threshold lands exactly at `R₀ = T·(⟨k²⟩−⟨k⟩)/⟨k⟩ = 1`.
+Two results worth pulling out:
+
+**The model is right.** On an Erdős–Rényi contact network the simulated attack
+rate matches the transcendental final-size relation `1 − R∞ = exp(−R₀·R∞)` to
+four decimal places, and on a power-law network the epidemic threshold lands
+exactly at `R₀ = T·(⟨k²⟩−⟨k⟩)/⟨k⟩ = 1`. See [VALIDATION.md](VALIDATION.md).
+
+**It is fast.** 100,000 agents at **217–278 ticks/sec** at the worst point of the
+epidemic, with rendering active — against a target of 60. Getting there took two
+rounds of profiling, both written up in [PERF.md](PERF.md).
 
 ## Prerequisites
 
@@ -91,8 +95,13 @@ crates/contagion-core/   Pure Rust simulation core. No wasm-bindgen, no browser
                          dependency, so `cargo test` runs the validation suite
                          natively at full optimised speed.
 crates/contagion-wasm/   Thin wasm-bindgen binding layer. No simulation logic.
-src/                     TypeScript + Preact UI shell.
+src/                     TypeScript + Preact UI shell, WebGL2 renderer, uPlot.
 ```
+
+[ARCHITECTURE.md](ARCHITECTURE.md) explains the design decisions and the
+reasoning behind them: the CSR adjacency, active-set iteration, the zero-copy
+path from wasm linear memory to the GPU, and why the community layer is
+relabelled through a random permutation.
 
 ## What this model deliberately omits
 

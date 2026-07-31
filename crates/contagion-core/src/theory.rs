@@ -104,6 +104,76 @@ pub fn final_size(r0: f64) -> f64 {
     0.5 * (lo + hi)
 }
 
+/// R₀ across all three contact layers, as the spectral radius of the
+/// next-generation matrix.
+///
+/// A single-layer R₀ is `T · excess degree`. With several layers active that is
+/// no longer the branching factor, because an agent infected through one layer
+/// still goes on to transmit through all of them. Summing the per-layer figures
+/// is also wrong: it double-counts the edge the infection arrived along.
+///
+/// The correct object is the next-generation matrix `K`, where `K[i][j]` is the
+/// expected number of layer-`j` infections caused by an agent that was itself
+/// infected through layer `i`:
+///
+/// ```text
+/// K[i][j] = T_j · ⟨k_j⟩        for i ≠ j   (unbiased: arrival says nothing
+///                                            about degree in another layer)
+/// K[i][i] = T_i · excess_i                 (size-biased: arriving along a
+///                                            layer-i edge lands on a
+///                                            high-degree layer-i vertex)
+/// ```
+///
+/// R₀ is its dominant eigenvalue, found here by power iteration — three
+/// dimensions, non-negative, converges in a handful of steps.
+///
+/// **This is an approximation, and it is optimistic for the household layer.**
+/// The derivation assumes each layer is locally tree-like, which is exactly what
+/// a household clique is not: once one housemate is infected the others are
+/// rapidly exposed to each other as well as to the index case, so the clique
+/// saturates instead of branching. Treat the figure as an ordering device, not a
+/// prediction. `VALIDATION.md` compares against closed forms only on
+/// single-layer networks, where no such approximation is involved.
+pub fn multiplex_reproduction_number(
+    transmissibility: [f64; crate::params::LAYER_COUNT],
+    mean_degree: [f64; crate::params::LAYER_COUNT],
+    excess_degree: [f64; crate::params::LAYER_COUNT],
+) -> f64 {
+    const N: usize = crate::params::LAYER_COUNT;
+
+    let mut matrix = [[0.0f64; N]; N];
+    for (i, row) in matrix.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            let degree = if i == j { excess_degree[j] } else { mean_degree[j] };
+            *cell = transmissibility[j] * degree.max(0.0);
+        }
+    }
+
+    let mut vector = [1.0f64; N];
+    let mut eigenvalue = 0.0f64;
+    for _ in 0..1_000 {
+        let mut next = [0.0f64; N];
+        for (i, row) in matrix.iter().enumerate() {
+            for (j, &cell) in row.iter().enumerate() {
+                next[i] += cell * vector[j];
+            }
+        }
+        let norm = next.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if norm <= 1e-300 {
+            return 0.0;
+        }
+        for value in next.iter_mut() {
+            *value /= norm;
+        }
+        if (norm - eigenvalue).abs() < 1e-12 {
+            return norm;
+        }
+        eigenvalue = norm;
+        vector = next;
+    }
+    eigenvalue
+}
+
 /// Probability that an infection seeded at a uniformly random vertex grows into
 /// a large outbreak, given the network's degree distribution.
 ///
@@ -344,6 +414,47 @@ mod tests {
                 "R0={r0}: outbreak {outbreak} vs final size {size}"
             );
         }
+    }
+
+    /// With only one layer carrying transmission, the multiplex figure must
+    /// collapse to the ordinary single-layer `T · excess degree`.
+    #[test]
+    fn multiplex_r0_reduces_to_the_single_layer_case() {
+        let r0 = multiplex_reproduction_number([0.0, 0.0, 0.2], [2.0, 10.0, 8.0], [1.0, 9.5, 9.0]);
+        assert!((r0 - 0.2 * 9.0).abs() < 1e-9, "got {r0}");
+    }
+
+    /// Adding a second transmitting layer must raise R₀ above either layer alone
+    /// but below their naive sum, which double-counts the arrival edge.
+    #[test]
+    fn multiplex_r0_sits_between_the_max_and_the_sum() {
+        let transmissibility = [0.0, 0.1, 0.2];
+        let mean = [2.0, 10.0, 8.0];
+        let excess = [1.0, 9.5, 9.0];
+
+        let combined = multiplex_reproduction_number(transmissibility, mean, excess);
+        let workplace_only =
+            multiplex_reproduction_number([0.0, 0.1, 0.0], mean, excess);
+        let community_only =
+            multiplex_reproduction_number([0.0, 0.0, 0.2], mean, excess);
+        let naive_sum = workplace_only + community_only;
+
+        assert!(
+            combined > workplace_only.max(community_only),
+            "combined {combined} should exceed either layer alone"
+        );
+        assert!(
+            combined < naive_sum,
+            "combined {combined} should be below the naive sum {naive_sum}"
+        );
+    }
+
+    #[test]
+    fn multiplex_r0_is_zero_without_transmission() {
+        assert_eq!(
+            multiplex_reproduction_number([0.0; 3], [2.0, 10.0, 8.0], [1.0, 9.5, 9.0]),
+            0.0
+        );
     }
 
     #[test]

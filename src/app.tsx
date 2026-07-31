@@ -1,61 +1,294 @@
-import { useEffect, useState } from 'preact/hooks';
-import init, { ticks_per_day } from '@wasm';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { ticks_per_day } from '@wasm';
+import { EpidemicChart } from './chart/curve';
+import { ControlPanel } from './components/ControlPanel';
+import { StatsPanel } from './components/StatsPanel';
+import { AgentRenderer } from './render/renderer';
+import { benchmarkScenario, formatReports, fullBenchmark } from './sim/benchmark';
+import { Engine, type EngineStats } from './sim/engine';
+import { DEFAULT_SCENARIO, type Scenario } from './sim/scenario';
+import { initWasm } from './sim/wasm';
 
-type CoreStatus =
-  | { kind: 'loading' }
-  | { kind: 'ready'; ticksPerDay: number }
-  | { kind: 'failed'; message: string };
+/**
+ * Scenario fields that require the contact network to be regenerated.
+ *
+ * Everything else only restarts the epidemic, which reuses the existing graph —
+ * both because it is far cheaper and because comparing two parameter settings is
+ * only meaningful on the same network.
+ */
+const NETWORK_KEYS: readonly (keyof Scenario)[] = [
+  'agents',
+  'seed',
+  'topology',
+  'communityMeanDegree',
+  'communityRewire',
+  'communityAttachment',
+  'communityExponent',
+  'communityMinDegree',
+  'communityMaxDegree',
+  'enableHousehold',
+  'enableWorkplace',
+  'workplaceParticipation',
+  'workplaceMinSize',
+  'workplaceMaxSize',
+  'workplaceContacts',
+  'workplaceRewire',
+];
+
+/**
+ * How often the React-side readouts and the chart are refreshed, in ms.
+ *
+ * The simulation and the WebGL field run at full frame rate; these do not need
+ * to. Re-rendering the stats panel sixty times a second would spend more time in
+ * the virtual DOM than in the epidemic.
+ */
+const UI_REFRESH_MS = 100;
 
 export function App() {
-  const [status, setStatus] = useState<CoreStatus>({ kind: 'loading' });
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const chartHostRef = useRef<HTMLDivElement>(null);
+  const engineRef = useRef<Engine | null>(null);
+  const chartRef = useRef<EpidemicChart | null>(null);
+  const appliedScenario = useRef<Scenario | null>(null);
+  const lastUiUpdate = useRef(0);
 
+  const [scenario, setScenario] = useState<Scenario>(DEFAULT_SCENARIO);
+  const [stats, setStats] = useState<EngineStats | null>(null);
+  const [running, setRunning] = useState(false);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [ticksPerFrame, setTicksPerFrame] = useState(4);
+
+  // -- one-time setup ------------------------------------------------------
   useEffect(() => {
     let cancelled = false;
-    init()
-      .then(() => {
-        if (!cancelled) setStatus({ kind: 'ready', ticksPerDay: ticks_per_day() });
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setStatus({ kind: 'failed', message: String(err) });
-      });
+
+    (async () => {
+      try {
+        await initWasm();
+        if (cancelled) return;
+
+        const canvas = canvasRef.current;
+        const chartHost = chartHostRef.current;
+        if (!canvas || !chartHost) throw new Error('mount points missing');
+
+        const renderer = new AgentRenderer(canvas);
+        const engine = new Engine(renderer, ticks_per_day());
+        const chart = new EpidemicChart(chartHost);
+        chart.mount(chartHost.clientWidth, chartHost.clientHeight);
+
+        engine.onStats = (next) => {
+          const now = performance.now();
+          if (now - lastUiUpdate.current < UI_REFRESH_MS && next.running) return;
+          lastUiUpdate.current = now;
+          setStats(next);
+          setRunning(next.running);
+        };
+        engine.onSeriesChanged = () => {
+          chart.update(engine.series);
+        };
+
+        engineRef.current = engine;
+        chartRef.current = chart;
+
+        engine.build(DEFAULT_SCENARIO);
+        appliedScenario.current = DEFAULT_SCENARIO;
+        setBusy(false);
+
+        // Development-only handle so the PERF.md numbers can be reproduced from
+        // the console instead of being taken on trust. Stripped from production
+        // builds by Vite's dead-code elimination.
+        if (import.meta.env.DEV) {
+          (window as unknown as Record<string, unknown>).__contagionBench = {
+            engine,
+            defaults: DEFAULT_SCENARIO,
+            full: (agents?: number) => formatReports(fullBenchmark(engine, agents)),
+            scenario: (patch: Partial<Scenario>) =>
+              formatReports([benchmarkScenario(engine, { ...DEFAULT_SCENARIO, ...patch })]),
+          };
+        }
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      }
+    })();
+
     return () => {
       cancelled = true;
+      engineRef.current?.dispose();
+      chartRef.current?.destroy();
+      engineRef.current = null;
+      chartRef.current = null;
     };
   }, []);
 
+  // -- keep canvas and chart sized to their containers ----------------------
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const chartHost = chartHostRef.current;
+    if (!canvas || !chartHost) return;
+
+    const observer = new ResizeObserver(() => {
+      engineRef.current?.resize();
+      chartRef.current?.resize(chartHost.clientWidth, chartHost.clientHeight);
+    });
+    observer.observe(canvas);
+    observer.observe(chartHost);
+    return () => observer.disconnect();
+  }, []);
+
+  // -- apply scenario changes, debounced -----------------------------------
+  useEffect(() => {
+    const engine = engineRef.current;
+    const previous = appliedScenario.current;
+    if (!engine || !previous || previous === scenario) return;
+
+    const handle = window.setTimeout(() => {
+      const rebuildNetwork = NETWORK_KEYS.some((key) => previous[key] !== scenario[key]);
+      setBusy(true);
+      // Let the "busy" state paint before the synchronous build blocks the
+      // main thread; at 100,000 agents that is a visible pause.
+      requestAnimationFrame(() => {
+        try {
+          if (rebuildNetwork) {
+            engine.build(scenario);
+          } else {
+            engine.restartEpidemic(scenario);
+          }
+          appliedScenario.current = scenario;
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusy(false);
+          setRunning(false);
+        }
+      });
+    }, 250);
+
+    return () => window.clearTimeout(handle);
+  }, [scenario]);
+
+  const patchScenario = useCallback((patch: Partial<Scenario>) => {
+    setScenario((current) => ({ ...current, ...patch }));
+  }, []);
+
+  const handlePlayPause = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (engine.isRunning) {
+      engine.pause();
+      setRunning(false);
+    } else {
+      engine.play();
+      setRunning(true);
+    }
+  }, []);
+
+  const handleStep = useCallback(() => {
+    engineRef.current?.stepOnce();
+  }, []);
+
+  const handleReset = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.pause();
+    setRunning(false);
+    engine.restartEpidemic(scenario);
+  }, [scenario]);
+
+  const handleTicksPerFrame = useCallback((value: number) => {
+    if (engineRef.current) engineRef.current.ticksPerFrame = value;
+    setTicksPerFrame(value);
+  }, []);
+
+  if (error) {
+    return (
+      <div class="shell">
+        <main class="stage stage--error">
+          <h1>Contagion Sandbox</h1>
+          <p class="readout readout--error">{error}</p>
+          <p class="field__hint">
+            This tool needs WebGL2 and WebAssembly. Both are available in current
+            versions of Chrome, Firefox, Edge and Safari.
+          </p>
+        </main>
+        <Disclaimer />
+      </div>
+    );
+  }
+
   return (
     <div class="shell">
-      <main class="stage">
-        <h1>Contagion Sandbox</h1>
-        <p class="tagline">
-          Agent-based epidemic dynamics on a stratified contact network.
-        </p>
-        <CoreReadout status={status} />
-      </main>
-      {/* Required by the responsible-use constraints: persistent, not dismissible. */}
-      <footer class="disclaimer" role="note">
-        Teaching model &middot; synthetic population &middot; <strong>not a forecast</strong>
-      </footer>
+      <header class="masthead">
+        <div class="masthead__title">
+          <h1>Contagion Sandbox</h1>
+          <p>Agent-based epidemic dynamics on a stratified contact network</p>
+        </div>
+        <div class="masthead__readouts">
+          <Readout label="Day" value={stats ? stats.day.toFixed(1) : '—'} />
+          <Readout
+            label="Infectious"
+            value={stats ? formatCount(infectiousOf(stats)) : '—'}
+          />
+          <Readout
+            label="Ever infected"
+            value={stats ? `${(stats.attackRate * 100).toFixed(1)}%` : '—'}
+          />
+        </div>
+      </header>
+
+      <div class="workspace">
+        <div class="viewport">
+          <div class="agent-field">
+            <canvas ref={canvasRef} class="agent-field__canvas" />
+            {busy && <div class="agent-field__overlay">Generating contact network…</div>}
+          </div>
+          <div ref={chartHostRef} class="chart" />
+        </div>
+
+        <aside class="sidebar">
+          <ControlPanel
+            scenario={scenario}
+            running={running}
+            busy={busy}
+            ticksPerFrame={ticksPerFrame}
+            onChange={patchScenario}
+            onTicksPerFrame={handleTicksPerFrame}
+            onPlayPause={handlePlayPause}
+            onStep={handleStep}
+            onReset={handleReset}
+          />
+          <StatsPanel stats={stats} />
+        </aside>
+      </div>
+
+      <Disclaimer />
     </div>
   );
 }
 
-function CoreReadout({ status }: { status: CoreStatus }) {
-  switch (status.kind) {
-    case 'loading':
-      return <p class="readout readout--muted">Loading simulation core&hellip;</p>;
-    case 'failed':
-      return (
-        <p class="readout readout--error">
-          Simulation core failed to load: {status.message}
-        </p>
-      );
-    case 'ready':
-      return (
-        <p class="readout">
-          Simulation core online — <strong>{status.ticksPerDay}</strong> ticks per
-          simulated day.
-        </p>
-      );
-  }
+function infectiousOf(stats: EngineStats): number {
+  return (stats.counts[2] ?? 0) + (stats.counts[3] ?? 0) + (stats.counts[4] ?? 0);
+}
+
+function formatCount(value: number): string {
+  return value.toLocaleString();
+}
+
+function Readout({ label, value }: { label: string; value: string }) {
+  return (
+    <div class="masthead__readout">
+      <span class="masthead__readout-label">{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+/** Required by the responsible-use constraints: persistent, not dismissible. */
+function Disclaimer() {
+  return (
+    <footer class="disclaimer" role="note">
+      Teaching model &middot; synthetic population &middot; not calibrated to any real
+      pathogen or place &middot; <strong>not a forecast</strong>
+    </footer>
+  );
 }
