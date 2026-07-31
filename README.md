@@ -18,17 +18,23 @@ the mechanics rather than being asserted in a caption.
 
 ## Status
 
-Early development. Milestone **M0 (skeleton)** is complete: the
-Rust → WebAssembly → Vite pipeline builds end to end and the browser reaches the
-simulation core. There is no simulation to look at yet.
+Early development. Milestone **M1 (headless core)** is complete: the simulation
+runs, and it is validated against closed-form epidemiological results — see
+[VALIDATION.md](VALIDATION.md). There is nothing to *look at* yet; rendering is
+M2.
 
 | Milestone | Scope | State |
 | --- | --- | --- |
 | M0 | Build pipeline skeleton | ✅ complete |
-| M1 | Headless core: graph generators, CSR adjacency, SEIR dynamics, seeded RNG | ⬜ next |
-| M2 | WebGL2 rendering, 100k agents at ≥60 ticks/sec | ⬜ |
+| M1 | Headless core: graph generators, CSR adjacency, SEIR dynamics, seeded RNG | ✅ complete |
+| M2 | WebGL2 rendering, 100k agents at ≥60 ticks/sec | ⬜ next |
 | M3 | Interventions and controls | ⬜ |
 | M4 | Shareable permalinks, scenarios, docs | ⬜ |
+
+The headline validation result: on an Erdős–Rényi contact network the simulated
+attack rate matches the transcendental final-size relation
+`1 − R∞ = exp(−R₀·R∞)` to four decimal places, and on a power-law network the
+epidemic threshold lands exactly at `R₀ = T·(⟨k²⟩−⟨k⟩)/⟨k⟩ = 1`.
 
 ## Prerequisites
 

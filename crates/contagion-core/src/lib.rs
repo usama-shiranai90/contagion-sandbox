@@ -5,11 +5,25 @@
 //! the validation suite (see `VALIDATION.md`) run natively at full optimised
 //! speed over hundreds of Monte Carlo seeds; the browser build reaches it
 //! through the thin binding layer in `contagion-wasm`.
-//!
-//! M0 scope: build-pipeline skeleton only. The graph generators, CSR adjacency
-//! and SEIR dynamics arrive in M1.
 
 #![forbid(unsafe_code)]
+
+pub mod csr;
+pub mod network;
+pub mod params;
+pub mod rng;
+pub mod sim;
+pub mod stats;
+pub mod theory;
+
+pub use csr::Csr;
+pub use network::ContactNetwork;
+pub use params::{
+    CommunityParams, CommunityTopology, EpidemicParams, GammaSpec, HouseholdParams, Layer,
+    NetworkParams, SimulationParams, WorkplaceParams, LAYER_COUNT,
+};
+pub use rng::Pcg32;
+pub use sim::{Simulation, State, TickRecord};
 
 /// Simulation timestep resolution: one tick is six hours.
 ///
@@ -29,6 +43,17 @@ pub const HOURS_PER_TICK: f64 = 24.0 / TICKS_PER_DAY as f64;
 /// per day, and this is the factor that converts them to per tick.
 pub const DT_DAYS: f64 = 1.0 / TICKS_PER_DAY as f64;
 
+/// Converts a duration in days to a whole number of ticks, at least one.
+///
+/// A sojourn must consume at least one tick: a zero-length infectious period
+/// would let an agent pass through the state without ever being iterated by the
+/// transmission loop, silently removing it from the epidemic.
+#[inline]
+pub fn days_to_ticks(days: f64) -> u32 {
+    let ticks = (days * TICKS_PER_DAY as f64).round();
+    if ticks < 1.0 { 1 } else { ticks as u32 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,5 +66,14 @@ mod tests {
     #[test]
     fn a_day_of_ticks_is_a_day() {
         assert_eq!(DT_DAYS * TICKS_PER_DAY as f64, 1.0);
+    }
+
+    #[test]
+    fn sojourns_are_never_zero_ticks() {
+        assert_eq!(days_to_ticks(0.0), 1);
+        assert_eq!(days_to_ticks(-5.0), 1);
+        assert_eq!(days_to_ticks(0.25), 1);
+        assert_eq!(days_to_ticks(1.0), 4);
+        assert_eq!(days_to_ticks(3.0), 12);
     }
 }
