@@ -81,6 +81,143 @@ impl CommunityTopology {
     }
 }
 
+/// Number of age bands.
+pub const AGE_BAND_COUNT: usize = 8;
+
+/// Age-band labels, in band order.
+///
+/// The boundaries are chosen to tile the five-year bands that official
+/// statistics publish, so a real population pyramid aggregates onto them
+/// exactly rather than approximately — see `src/data/eurostat.ts`. They also
+/// separate the groups the model actually treats differently: school-age
+/// children, working adults, and the oldest bands where severity climbs.
+pub const AGE_BAND_LABELS: [&str; AGE_BAND_COUNT] = [
+    "0–4", "5–14", "15–24", "25–44", "45–64", "65–74", "75–84", "85+",
+];
+
+/// Bands whose members attend school rather than work.
+pub const SCHOOL_BANDS: [usize; 2] = [1, 2];
+
+/// Bands whose members are of working age.
+pub const WORKING_BANDS: [usize; 2] = [3, 4];
+
+/// Age structure of the population, and what age changes about an infection.
+///
+/// **Every number here is synthetic.** The severity and fatality ramps are
+/// plausible monotonic shapes, not measurements of any pathogen, and naming
+/// them after one would be exactly the thing the responsible-use constraints
+/// forbid. The population pyramid is the only part that can optionally be
+/// replaced with real data, because it is population structure rather than
+/// epidemiology.
+#[derive(Clone, Debug)]
+pub struct AgeParams {
+    /// Whether agents carry an age at all.
+    ///
+    /// Off by default. With it off, no age is drawn, no RNG is consumed for
+    /// it, and the model behaves exactly as it did before age existed — which
+    /// is what keeps the M1 validation results reproducible.
+    pub enabled: bool,
+    /// Population share per band. Unnormalised weights.
+    pub band_weights: [f64; AGE_BAND_COUNT],
+    /// Relative susceptibility per band, multiplying per-contact risk.
+    pub susceptibility: [f64; AGE_BAND_COUNT],
+    /// Probability a symptomatic case becomes severe, per band.
+    pub severity: [f64; AGE_BAND_COUNT],
+    /// Probability a severe case dies, per band, when a bed is available.
+    pub fatality: [f64; AGE_BAND_COUNT],
+}
+
+impl Default for AgeParams {
+    fn default() -> Self {
+        AgeParams {
+            enabled: false,
+            // A low-fertility urban pyramid: light at the bottom, heavy in the
+            // middle, a substantial retired tail.
+            band_weights: [0.045, 0.095, 0.11, 0.25, 0.26, 0.12, 0.08, 0.04],
+            // Children less susceptible than adults, flat thereafter.
+            susceptibility: [0.45, 0.55, 0.85, 1.0, 1.0, 1.0, 1.0, 1.0],
+            // A steep age gradient, which is the qualitative feature that makes
+            // age-targeted protection worth anything at all.
+            severity: [0.002, 0.001, 0.004, 0.012, 0.035, 0.080, 0.150, 0.240],
+            fatality: [0.010, 0.008, 0.012, 0.030, 0.070, 0.140, 0.260, 0.400],
+        }
+    }
+}
+
+impl AgeParams {
+    /// Mean age band, weighted by the population pyramid.
+    pub fn mean_band(&self) -> f64 {
+        let total: f64 = self.band_weights.iter().sum();
+        if total <= 0.0 {
+            return 0.0;
+        }
+        self.band_weights
+            .iter()
+            .enumerate()
+            .map(|(i, w)| i as f64 * w)
+            .sum::<f64>()
+            / total
+    }
+}
+
+/// Hospital capacity, and what happens when it is exceeded.
+///
+/// The mechanism behind "flatten the curve": the area under the epidemic curve
+/// can be unchanged while the outcome is not, because deaths depend on whether
+/// severe cases arrive faster than they can be treated.
+#[derive(Clone, Debug)]
+pub struct HealthcareParams {
+    /// Whether severe cases, hospitalisation and death are modelled at all.
+    pub enabled: bool,
+    /// Treatable severe cases at any one time, per 100,000 population.
+    pub beds_per_100k: f64,
+    /// Fatality multiplier for a patient admitted with no bed free.
+    ///
+    /// Triage is resolved once, at admission, rather than re-evaluated as
+    /// occupancy changes during a stay. That is a simplification, and it is the
+    /// conservative direction: a patient admitted into a full ward is not
+    /// rescued here by the ward emptying later.
+    pub overflow_fatality_multiplier: f64,
+    /// Time spent severe before recovery or death.
+    pub severe_duration: GammaSpec,
+}
+
+impl Default for HealthcareParams {
+    fn default() -> Self {
+        HealthcareParams {
+            enabled: false,
+            beds_per_100k: 300.0,
+            overflow_fatality_multiplier: 2.5,
+            severe_duration: GammaSpec::new(10.0, 3.0),
+        }
+    }
+}
+
+/// Loss of protection after recovery.
+#[derive(Clone, Debug)]
+pub struct WaningParams {
+    /// Whether recovered agents ever become susceptible again.
+    pub enabled: bool,
+    /// Time from recovery to the return of susceptibility.
+    pub duration: GammaSpec,
+    /// Susceptibility retained after waning, in `[0, 1]`.
+    ///
+    /// Zero means protection vanishes completely. Values below one leave
+    /// partial protection, which is the more realistic case and the reason
+    /// susceptibility is a continuous per-agent value rather than a flag.
+    pub residual_protection: f64,
+}
+
+impl Default for WaningParams {
+    fn default() -> Self {
+        WaningParams {
+            enabled: false,
+            duration: GammaSpec::new(180.0, 4.0),
+            residual_protection: 0.4,
+        }
+    }
+}
+
 /// Household layer configuration.
 #[derive(Clone, Debug)]
 pub struct HouseholdParams {
@@ -193,6 +330,10 @@ pub struct NetworkParams {
     pub household: HouseholdParams,
     pub workplace: WorkplaceParams,
     pub community: CommunityParams,
+    /// Age structure. Lives here rather than under [`EpidemicParams`] because
+    /// ages are assigned during network construction — households mix
+    /// generations and institutions sort by age, both of which are structural.
+    pub age: AgeParams,
     /// Whether to build the household layer at all.
     ///
     /// Disabling the structured layers leaves a single-layer graph, which is
@@ -211,6 +352,7 @@ impl Default for NetworkParams {
             household: HouseholdParams::default(),
             workplace: WorkplaceParams::default(),
             community: CommunityParams::default(),
+            age: AgeParams::default(),
             enable_household: true,
             enable_workplace: true,
         }
@@ -290,6 +432,10 @@ pub struct EpidemicParams {
     pub inf_asymptomatic: f64,
     /// Number of agents infected at tick 0.
     pub initial_infections: u32,
+    /// Severe disease, hospitalisation and death.
+    pub healthcare: HealthcareParams,
+    /// Loss of protection after recovery.
+    pub waning: WaningParams,
 }
 
 impl Default for EpidemicParams {
@@ -306,6 +452,8 @@ impl Default for EpidemicParams {
             inf_symptomatic: 1.0,
             inf_asymptomatic: 0.5,
             initial_infections: 10,
+            healthcare: HealthcareParams::default(),
+            waning: WaningParams::default(),
         }
     }
 }

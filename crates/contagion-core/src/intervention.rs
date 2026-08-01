@@ -37,13 +37,25 @@ pub enum VaccinationStrategy {
     /// Requires symptomatic isolation to be enabled, since that is what supplies
     /// the detections.
     Ring,
+    /// Oldest age bands first.
+    ///
+    /// The strategy real programmes overwhelmingly use, and the interesting
+    /// counterpoint to [`VaccinationStrategy::DegreeTargeted`]: one minimises
+    /// deaths by protecting the people most likely to die, the other minimises
+    /// infections by protecting the people most likely to spread. They are not
+    /// the same people, and which wins depends on what you are measuring —
+    /// which is the whole reason both are here.
+    ///
+    /// Inert unless age structure is enabled.
+    AgeTargeted,
 }
 
 impl VaccinationStrategy {
-    pub const ALL: [VaccinationStrategy; 3] = [
+    pub const ALL: [VaccinationStrategy; 4] = [
         VaccinationStrategy::Random,
         VaccinationStrategy::DegreeTargeted,
         VaccinationStrategy::Ring,
+        VaccinationStrategy::AgeTargeted,
     ];
 
     /// Short stable identifier, used in permalinks.
@@ -52,6 +64,7 @@ impl VaccinationStrategy {
             VaccinationStrategy::Random => "random",
             VaccinationStrategy::DegreeTargeted => "degree",
             VaccinationStrategy::Ring => "ring",
+            VaccinationStrategy::AgeTargeted => "age",
         }
     }
 }

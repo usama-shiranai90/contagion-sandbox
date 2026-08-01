@@ -37,7 +37,9 @@
 
 use crate::intervention::{InterventionParams, VaccinationStrategy};
 use crate::network::ContactNetwork;
-use crate::params::{EpidemicParams, GammaSpec, LAYER_COUNT, Layer, SimulationParams};
+use crate::params::{
+    AGE_BAND_COUNT, EpidemicParams, GammaSpec, LAYER_COUNT, Layer, SimulationParams,
+};
 use crate::rng::{Pcg32, streams};
 use crate::{DT_DAYS, days_to_ticks};
 
@@ -49,6 +51,12 @@ pub mod flags {
     pub const VACCINATED: u8 = 1 << 1;
     /// Agent has been reached by contact tracing at least once.
     pub const TRACED: u8 = 1 << 2;
+    /// Agent has been infected at least once, ever.
+    ///
+    /// Needed because waning immunity returns agents to susceptible, so
+    /// "not currently susceptible" stops being the same thing as "has been
+    /// infected" and the attack rate would silently undercount.
+    pub const EVER_INFECTED: u8 = 1 << 3;
 }
 
 /// Horizon of the delayed-event ring buffer, in ticks.
@@ -106,11 +114,15 @@ pub enum State {
     Symptomatic = 3,
     Asymptomatic = 4,
     Recovered = 5,
+    /// Severe case receiving care. Not infectious — see the note below.
+    Hospitalised = 6,
+    /// Absorbing. Never returns to any other state.
+    Dead = 7,
 }
 
 impl State {
     /// Number of distinct states.
-    pub const COUNT: usize = 6;
+    pub const COUNT: usize = 8;
 
     /// All states in discriminant order.
     pub const ALL: [State; State::COUNT] = [
@@ -120,6 +132,8 @@ impl State {
         State::Symptomatic,
         State::Asymptomatic,
         State::Recovered,
+        State::Hospitalised,
+        State::Dead,
     ];
 
     /// Recovers a state from its stored byte.
@@ -136,11 +150,20 @@ impl State {
             3 => State::Symptomatic,
             4 => State::Asymptomatic,
             5 => State::Recovered,
+            6 => State::Hospitalised,
+            7 => State::Dead,
             other => panic!("invalid agent state byte: {other}"),
         }
     }
 
     /// Whether an agent in this state can transmit.
+    ///
+    /// Hospitalised agents are deliberately excluded. A severe case under care
+    /// is treated as fully isolated, which keeps the transmission hot loop to
+    /// three infectious compartments and its hazard table the size it already
+    /// was. The simplification is conservative for the capacity story this
+    /// state exists to tell: it cannot manufacture extra spread, only omit a
+    /// little.
     #[inline]
     pub const fn is_infectious(self) -> bool {
         matches!(
@@ -155,6 +178,12 @@ impl State {
         !matches!(self, State::Susceptible)
     }
 
+    /// Whether this state can never be left.
+    #[inline]
+    pub const fn is_absorbing(self) -> bool {
+        matches!(self, State::Dead)
+    }
+
     /// Lowercase identifier.
     pub const fn name(self) -> &'static str {
         match self {
@@ -164,6 +193,8 @@ impl State {
             State::Symptomatic => "symptomatic",
             State::Asymptomatic => "asymptomatic",
             State::Recovered => "recovered",
+            State::Hospitalised => "hospitalised",
+            State::Dead => "dead",
         }
     }
 }
@@ -186,6 +217,15 @@ pub struct TickRecord {
     pub vaccinated: u32,
     /// Cumulative symptomatic cases detected by surveillance.
     pub detected: u32,
+    /// Severe cases currently under care.
+    pub hospitalised: u32,
+    /// Cumulative deaths.
+    pub dead: u32,
+    /// Cumulative deaths among patients admitted with no bed free.
+    ///
+    /// The difference between this and zero is the entire cost of exceeding
+    /// capacity, and it is invisible in the infection curve.
+    pub overflow_deaths: u32,
 }
 
 impl TickRecord {
@@ -221,6 +261,18 @@ pub struct Simulation {
     // Active sets.
     exposed: Vec<u32>,
     infectious: Vec<u32>,
+    /// Severe cases awaiting recovery or death.
+    hospitalised: Vec<u32>,
+    /// Recovered agents awaiting the loss of protection.
+    ///
+    /// Only populated when waning is enabled, so an SEIR run carries none of
+    /// its cost.
+    waning: Vec<u32>,
+    /// Whether each hospitalised agent was admitted with no bed free.
+    ///
+    /// Parallel to `hospitalised` and maintained by the same swap-removals, so
+    /// triage is decided once at admission and cannot be silently re-rolled.
+    overflowed: Vec<bool>,
 
     // Intervention state.
     /// Per-agent status bits; see [`flags`].
@@ -245,6 +297,11 @@ pub struct Simulation {
     isolated_count: u32,
     vaccinated_count: u32,
     detected_count: u32,
+    dead_count: u32,
+    overflow_death_count: u32,
+    ever_infected_count: u32,
+    /// Severe cases treatable at once, derived from beds per 100k.
+    bed_capacity: u32,
 }
 
 impl Simulation {
@@ -269,6 +326,9 @@ impl Simulation {
             susceptibility: vec![1.0; n],
             exposed: Vec::new(),
             infectious: Vec::new(),
+            hospitalised: Vec::new(),
+            waning: Vec::new(),
+            overflowed: Vec::new(),
             agent_flags: vec![0; n],
             isolated_until: vec![0; n],
             isolation_due: DelayQueue::new(),
@@ -291,12 +351,50 @@ impl Simulation {
             isolated_count: 0,
             vaccinated_count: 0,
             detected_count: 0,
+            dead_count: 0,
+            overflow_death_count: 0,
+            ever_infected_count: 0,
+            bed_capacity: ((params.epidemic.healthcare.beds_per_100k.max(0.0) / 100_000.0)
+                * n as f64)
+                .round() as u32,
             params,
             network,
         };
+        sim.apply_age_susceptibility();
         sim.seed_initial_infections();
         sim.record();
         sim
+    }
+
+    /// Folds age-dependent susceptibility into the per-agent array.
+    ///
+    /// Age enters the transmission loop as an initial condition rather than as
+    /// an extra term. The hot loop already multiplies by a per-agent
+    /// susceptibility and already thins against an envelope of 1, so seeding
+    /// that array from the age ramp costs the inner loop nothing at all — no
+    /// extra lookup, no change to the hazard table, and no new way for the
+    /// thinning envelope to be violated, since every value stays at or below 1.
+    fn apply_age_susceptibility(&mut self) {
+        let age = &self.params.network.age;
+        if !age.enabled {
+            return;
+        }
+        let bands = self.network.age_band();
+        for (i, slot) in self.susceptibility.iter_mut().enumerate() {
+            let band = (bands[i] as usize).min(AGE_BAND_COUNT - 1);
+            *slot = age.susceptibility[band].clamp(0.0, 1.0) as f32;
+        }
+    }
+
+    /// Susceptibility an agent would have with no acquired protection at all.
+    #[inline]
+    fn baseline_susceptibility(&self, agent: u32) -> f32 {
+        let age = &self.params.network.age;
+        if !age.enabled {
+            return 1.0;
+        }
+        let band = (self.network.age_band()[agent as usize] as usize).min(AGE_BAND_COUNT - 1);
+        age.susceptibility[band].clamp(0.0, 1.0) as f32
     }
 
     /// Infects the initial cases, as exposed rather than immediately infectious.
@@ -330,6 +428,10 @@ impl Simulation {
         self.state[agent as usize] = State::Exposed as u8;
         self.transition_tick[agent as usize] = self.tick + latent;
         self.exposed.push(agent);
+        if self.agent_flags[agent as usize] & flags::EVER_INFECTED == 0 {
+            self.agent_flags[agent as usize] |= flags::EVER_INFECTED;
+            self.ever_infected_count += 1;
+        }
         if infector != u32::MAX {
             self.secondary_cases[infector as usize] += 1;
         }
@@ -345,6 +447,8 @@ impl Simulation {
         // do. Reversing this shifts the generation interval by half a tick.
         self.advance_infectious();
         self.advance_exposed();
+        self.advance_hospitalised();
+        self.advance_waning();
         // Interventions run after progression and before transmission, so a
         // case detected this tick can be isolated before it gets to transmit
         // this tick — provided its delay has elapsed.
@@ -373,9 +477,16 @@ impl Simulation {
     }
 
     /// Whether the epidemic has ended.
+    ///
+    /// Hospitalised agents count as ongoing: they still have an outcome
+    /// pending, and reporting extinction while patients are yet to recover or
+    /// die would understate the death toll every time. Waning is deliberately
+    /// *not* included — with it enabled the recovered pool always has a
+    /// transition scheduled, so counting it would make extinction unreachable
+    /// even after the last infection is gone.
     #[inline]
     pub fn is_extinct(&self) -> bool {
-        self.exposed.is_empty() && self.infectious.is_empty()
+        self.exposed.is_empty() && self.infectious.is_empty() && self.hospitalised.is_empty()
     }
 
     /// `I_pre → I_sym`, `I_sym → R`, `I_asym → R` for agents whose sojourn ends.
@@ -398,17 +509,149 @@ impl Simulation {
                     self.attempt_detection(agent);
                     i += 1;
                 }
-                State::Symptomatic | State::Asymptomatic => {
-                    let from = State::from_u8(self.state[agent as usize]);
-                    self.counts[from as usize] -= 1;
-                    self.counts[State::Recovered as usize] += 1;
-                    self.state[agent as usize] = State::Recovered as u8;
+                State::Symptomatic => {
+                    // Only symptomatic cases can become severe; an infection
+                    // that never produced symptoms never produces a hospital
+                    // admission here either.
+                    if self.becomes_severe(agent) {
+                        self.admit(agent);
+                    } else {
+                        self.recover(agent);
+                    }
                     // Swap-removal: O(1), and the order of the active set has no
                     // meaning beyond determinism, which it preserves.
                     self.infectious.swap_remove(i);
                 }
+                State::Asymptomatic => {
+                    self.recover(agent);
+                    self.infectious.swap_remove(i);
+                }
                 other => unreachable!("{other:?} found in the infectious active set"),
             }
+        }
+    }
+
+    /// Rolls whether a symptomatic case becomes severe.
+    ///
+    /// Always false when healthcare is disabled, and age-graded otherwise. The
+    /// draw is skipped entirely rather than discarded when the mechanism is off,
+    /// so an SEIR run consumes exactly the randomness it did before severity
+    /// existed.
+    fn becomes_severe(&mut self, agent: u32) -> bool {
+        let healthcare = &self.params.epidemic.healthcare;
+        if !healthcare.enabled {
+            return false;
+        }
+        let band = self.network.age_band()[agent as usize] as usize;
+        let severity = self.params.network.age.severity[band.min(AGE_BAND_COUNT - 1)];
+        self.rng.bernoulli(severity)
+    }
+
+    /// Moves a severe case into care, recording whether a bed was free.
+    fn admit(&mut self, agent: u32) {
+        let over_capacity = self.hospitalised.len() as u32 >= self.bed_capacity;
+        let duration = draw_ticks(
+            &mut self.rng,
+            self.params.epidemic.healthcare.severe_duration,
+        );
+
+        self.counts[State::Symptomatic as usize] -= 1;
+        self.counts[State::Hospitalised as usize] += 1;
+        self.state[agent as usize] = State::Hospitalised as u8;
+        self.transition_tick[agent as usize] = self.tick + duration;
+        self.hospitalised.push(agent);
+        self.overflowed.push(over_capacity);
+    }
+
+    /// Moves an agent to recovered, scheduling waning if it is enabled.
+    fn recover(&mut self, agent: u32) {
+        let from = State::from_u8(self.state[agent as usize]);
+        self.counts[from as usize] -= 1;
+        self.counts[State::Recovered as usize] += 1;
+        self.state[agent as usize] = State::Recovered as u8;
+
+        let waning = &self.params.epidemic.waning;
+        if waning.enabled {
+            let duration = draw_ticks(&mut self.rng, waning.duration);
+            self.transition_tick[agent as usize] = self.tick + duration;
+            self.waning.push(agent);
+        }
+    }
+
+    /// `H → R` or `H → D` for severe cases whose stay ends.
+    fn advance_hospitalised(&mut self) {
+        let mut i = 0usize;
+        while i < self.hospitalised.len() {
+            let agent = self.hospitalised[i];
+            if self.transition_tick[agent as usize] > self.tick {
+                i += 1;
+                continue;
+            }
+
+            let band = self.network.age_band()[agent as usize] as usize;
+            let base = self.params.network.age.fatality[band.min(AGE_BAND_COUNT - 1)];
+            let denied_a_bed = self.overflowed[i];
+            let multiplier = if denied_a_bed {
+                self.params
+                    .epidemic
+                    .healthcare
+                    .overflow_fatality_multiplier
+                    .max(1.0)
+            } else {
+                1.0
+            };
+
+            if self.rng.bernoulli((base * multiplier).clamp(0.0, 1.0)) {
+                self.counts[State::Hospitalised as usize] -= 1;
+                self.counts[State::Dead as usize] += 1;
+                self.state[agent as usize] = State::Dead as u8;
+                self.dead_count += 1;
+                if denied_a_bed {
+                    self.overflow_death_count += 1;
+                }
+            } else {
+                self.recover(agent);
+            }
+
+            // Both parallel arrays must be swap-removed together, or a
+            // patient's triage outcome would silently transfer to whoever got
+            // moved into its slot.
+            self.hospitalised.swap_remove(i);
+            self.overflowed.swap_remove(i);
+        }
+    }
+
+    /// `R → S` for recovered agents whose protection has lapsed.
+    fn advance_waning(&mut self) {
+        if !self.params.epidemic.waning.enabled {
+            return;
+        }
+        let residual = self
+            .params
+            .epidemic
+            .waning
+            .residual_protection
+            .clamp(0.0, 1.0) as f32;
+
+        let mut i = 0usize;
+        while i < self.waning.len() {
+            let agent = self.waning[i];
+            if self.transition_tick[agent as usize] > self.tick {
+                i += 1;
+                continue;
+            }
+            let idx = agent as usize;
+            // Waning returns the agent towards its own age baseline, keeping
+            // whatever residual protection infection left behind. `min` rather
+            // than assignment: a vaccinated agent must not come out of waning
+            // *less* protected than its dose already made it, which a plain
+            // overwrite would do.
+            let waned = self.baseline_susceptibility(agent) * (1.0 - residual);
+            self.susceptibility[idx] = self.susceptibility[idx].min(waned);
+            self.counts[State::Recovered as usize] -= 1;
+            self.counts[State::Susceptible as usize] += 1;
+            self.state[idx] = State::Susceptible as u8;
+            self.waning.swap_remove(i);
         }
     }
 
@@ -516,6 +759,18 @@ impl Simulation {
                     community
                         .degree(b)
                         .cmp(&community.degree(a))
+                        .then_with(|| a.cmp(&b))
+                });
+                order.truncate(doses);
+                order
+            }
+            VaccinationStrategy::AgeTargeted => {
+                // Oldest band first, ties broken by index for determinism.
+                let bands = self.network.age_band();
+                let mut order: Vec<u32> = (0..self.network.agents()).collect();
+                order.sort_unstable_by(|&a, &b| {
+                    bands[b as usize]
+                        .cmp(&bands[a as usize])
                         .then_with(|| a.cmp(&b))
                 });
                 order.truncate(doses);
@@ -715,6 +970,8 @@ impl Simulation {
             new_infections_this_tick,
             cumulative_infections,
             isolated_until,
+            agent_flags,
+            ever_infected_count,
             ..
         } = self;
         let epidemic: &EpidemicParams = &params.epidemic;
@@ -733,6 +990,8 @@ impl Simulation {
             tick: current_tick,
             new_infections: new_infections_this_tick,
             cumulative_infections,
+            agent_flags,
+            ever_infected: ever_infected_count,
         };
 
         for &agent in &infectious {
@@ -801,6 +1060,9 @@ impl Simulation {
             isolated: self.isolated_count,
             vaccinated: self.vaccinated_count,
             detected: self.detected_count,
+            hospitalised: self.counts[State::Hospitalised as usize],
+            dead: self.dead_count,
+            overflow_deaths: self.overflow_death_count,
         });
     }
 
@@ -908,6 +1170,63 @@ impl Simulation {
         self.detected_count
     }
 
+    /// Cumulative deaths.
+    #[inline]
+    pub fn dead_count(&self) -> u32 {
+        self.dead_count
+    }
+
+    /// Cumulative deaths among patients admitted with no bed free.
+    #[inline]
+    pub fn overflow_death_count(&self) -> u32 {
+        self.overflow_death_count
+    }
+
+    /// Severe cases treatable at once.
+    #[inline]
+    pub fn bed_capacity(&self) -> u32 {
+        self.bed_capacity
+    }
+
+    /// Peak simultaneous hospital occupancy over the run so far.
+    pub fn peak_hospitalised(&self) -> u32 {
+        self.history
+            .iter()
+            .map(|r| r.hospitalised)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Age band of each agent. All zero when age structure is disabled.
+    #[inline]
+    pub fn age_band(&self) -> &[u8] {
+        self.network.age_band()
+    }
+
+    /// Deaths per age band.
+    pub fn deaths_by_age(&self) -> [u32; AGE_BAND_COUNT] {
+        let mut out = [0u32; AGE_BAND_COUNT];
+        let bands = self.network.age_band();
+        for (i, &byte) in self.state.iter().enumerate() {
+            if byte == State::Dead as u8 {
+                out[(bands[i] as usize).min(AGE_BAND_COUNT - 1)] += 1;
+            }
+        }
+        out
+    }
+
+    /// Infections per age band, counting anyone not currently susceptible.
+    pub fn infections_by_age(&self) -> [u32; AGE_BAND_COUNT] {
+        let mut out = [0u32; AGE_BAND_COUNT];
+        let bands = self.network.age_band();
+        for (i, &byte) in self.state.iter().enumerate() {
+            if byte != State::Susceptible as u8 {
+                out[(bands[i] as usize).min(AGE_BAND_COUNT - 1)] += 1;
+            }
+        }
+        out
+    }
+
     /// Doses still available under the coverage budget.
     #[inline]
     pub fn doses_remaining(&self) -> u32 {
@@ -921,9 +1240,19 @@ impl Simulation {
     }
 
     /// Fraction of the population ever infected.
+    ///
+    /// Counted from the `EVER_INFECTED` flag rather than as "everyone not
+    /// currently susceptible". The two are identical without waning immunity,
+    /// and only the flag stays correct once recovered agents can return to the
+    /// susceptible pool.
     pub fn attack_rate(&self) -> f64 {
-        let ever = self.agents() - self.counts[State::Susceptible as usize];
-        ever as f64 / self.agents() as f64
+        self.ever_infected_count as f64 / self.agents() as f64
+    }
+
+    /// Agents infected at least once.
+    #[inline]
+    pub fn ever_infected_count(&self) -> u32 {
+        self.ever_infected_count
     }
 
     /// Secondary-case counts restricted to agents who have finished being
@@ -1072,6 +1401,8 @@ struct TransmitCtx<'a> {
     tick: u32,
     new_infections: &'a mut u32,
     cumulative_infections: &'a mut u32,
+    agent_flags: &'a mut [u8],
+    ever_infected: &'a mut u32,
 }
 
 impl TransmitCtx<'_> {
@@ -1114,6 +1445,10 @@ impl TransmitCtx<'_> {
         self.state[idx] = State::Exposed as u8;
         self.transition_tick[idx] = self.tick + latent;
         self.exposed.push(target);
+        if self.agent_flags[idx] & flags::EVER_INFECTED == 0 {
+            self.agent_flags[idx] |= flags::EVER_INFECTED;
+            *self.ever_infected += 1;
+        }
         self.secondary_cases[infector as usize] += 1;
         *self.new_infections += 1;
         *self.cumulative_infections += 1;
@@ -1604,6 +1939,282 @@ mod tests {
         assert_eq!(a.state_bytes(), b.state_bytes());
         assert_eq!(a.agent_flags(), b.agent_flags());
         assert_eq!(a.vaccinated_count(), b.vaccinated_count());
+    }
+
+    // -- age, severity, capacity, waning -----------------------------------
+
+    use crate::params::{AgeParams, HealthcareParams, WaningParams};
+
+    /// A scenario with age structure and healthcare switched on.
+    fn aged_params(agents: u32, seed: u64) -> SimulationParams {
+        let mut params = layered_params(agents, seed);
+        params.network.age = AgeParams {
+            enabled: true,
+            ..AgeParams::default()
+        };
+        params.epidemic.healthcare = HealthcareParams {
+            enabled: true,
+            ..HealthcareParams::default()
+        };
+        params
+    }
+
+    #[test]
+    fn age_bands_cover_the_population_and_respect_the_pyramid() {
+        let sim = Simulation::new(aged_params(50_000, 1));
+        let histogram = sim.network().age_histogram();
+        assert_eq!(histogram.iter().sum::<u32>(), 50_000);
+        // Household composition constrains the realised pyramid, but every band
+        // should still be populated and no band should swallow everything.
+        for (band, &count) in histogram.iter().enumerate() {
+            assert!(count > 0, "band {band} is empty");
+            assert!(
+                count < 40_000,
+                "band {band} holds almost the whole population"
+            );
+        }
+    }
+
+    #[test]
+    fn households_mix_generations() {
+        let sim = Simulation::new(aged_params(30_000, 2));
+        let bands = sim.age_band();
+        let households = sim.network().household_of();
+        // At least some households must contain both a child and an adult; a
+        // pyramid drawn independently per agent would produce far fewer.
+        let mut mixed = 0usize;
+        let mut start = 0usize;
+        while start < bands.len() {
+            let mut end = start;
+            while end < bands.len() && households[end] == households[start] {
+                end += 1;
+            }
+            let slice = &bands[start..end];
+            let has_child = slice.iter().any(|&b| b <= 1);
+            let has_adult = slice.iter().any(|&b| b >= 2);
+            if has_child && has_adult {
+                mixed += 1;
+            }
+            start = end;
+        }
+        assert!(mixed > 500, "only {mixed} households mixed generations");
+    }
+
+    /// Schools and workplaces must not mix children with working adults.
+    #[test]
+    fn institutions_are_age_segregated() {
+        let sim = Simulation::new(aged_params(30_000, 3));
+        let bands = sim.age_band();
+        let workplace = sim.network().layer(Layer::Workplace);
+
+        let mut cross_cohort = 0usize;
+        for agent in 0..sim.agents() {
+            let a = bands[agent as usize];
+            for &other in workplace.neighbors(agent) {
+                let b = bands[other as usize];
+                let a_school = (1..=2).contains(&a);
+                let b_school = (1..=2).contains(&b);
+                if a_school != b_school {
+                    cross_cohort += 1;
+                }
+            }
+        }
+        assert_eq!(
+            cross_cohort, 0,
+            "{cross_cohort} workplace edges join a school cohort to a working one"
+        );
+
+        // Retired bands attend no institution at all.
+        for agent in 0..sim.agents() {
+            if bands[agent as usize] >= 5 {
+                assert_eq!(
+                    workplace.degree(agent),
+                    0,
+                    "retired agent {agent} was given an institution"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn severity_produces_hospitalisations_and_deaths() {
+        let mut sim = Simulation::new(aged_params(30_000, 4));
+        sim.run_to_extinction(5_000);
+        assert!(sim.dead_count() > 0, "nobody died");
+        assert!(sim.peak_hospitalised() > 0, "nobody was ever hospitalised");
+        // Deaths are a subset of infections, and the epidemic did happen.
+        assert!(sim.attack_rate() > 0.2);
+        assert!((sim.dead_count() as f64) < sim.attack_rate() * 30_000.0);
+    }
+
+    #[test]
+    fn deaths_concentrate_in_the_oldest_bands() {
+        let mut sim = Simulation::new(aged_params(50_000, 5));
+        sim.run_to_extinction(5_000);
+
+        let deaths = sim.deaths_by_age();
+        let infections = sim.infections_by_age();
+        let rate = |band: usize| {
+            if infections[band] == 0 {
+                0.0
+            } else {
+                deaths[band] as f64 / infections[band] as f64
+            }
+        };
+        // The severity ramp is monotonic, so the infection-fatality ratio in the
+        // oldest band must dwarf the youngest working-age band.
+        assert!(
+            rate(7) > rate(3) * 5.0,
+            "oldest-band IFR {} vs young-adult {}",
+            rate(7),
+            rate(3)
+        );
+    }
+
+    /// The "flatten the curve" mechanism: identical infections, more deaths,
+    /// purely because severe cases arrived faster than they could be treated.
+    #[test]
+    fn exceeding_hospital_capacity_costs_lives() {
+        let run = |beds: f64| {
+            let mut params = aged_params(40_000, 6);
+            params.epidemic.healthcare.beds_per_100k = beds;
+            let mut sim = Simulation::new(params);
+            sim.run_to_extinction(5_000);
+            (
+                sim.attack_rate(),
+                sim.dead_count(),
+                sim.overflow_death_count(),
+            )
+        };
+
+        let (attack_scarce, deaths_scarce, overflow_scarce) = run(20.0);
+        let (attack_ample, deaths_ample, overflow_ample) = run(100_000.0);
+
+        // Capacity does not change who gets infected — only what happens to the
+        // severe cases afterwards. If the attack rates diverged, the test would
+        // be measuring something else.
+        assert!(
+            (attack_scarce - attack_ample).abs() < 0.02,
+            "attack rates should match: {attack_scarce} vs {attack_ample}"
+        );
+        assert_eq!(overflow_ample, 0, "ample capacity should never overflow");
+        assert!(overflow_scarce > 0, "scarce capacity never overflowed");
+        assert!(
+            deaths_scarce > deaths_ample,
+            "scarce capacity gave {deaths_scarce} deaths, ample gave {deaths_ample}"
+        );
+    }
+
+    #[test]
+    fn waning_returns_agents_to_susceptible_and_permits_reinfection() {
+        let mut params = layered_params(20_000, 7);
+        params.epidemic.waning = WaningParams {
+            enabled: true,
+            duration: GammaSpec::new(20.0, 4.0),
+            residual_protection: 0.0,
+        };
+        let mut sim = Simulation::new(params);
+        sim.run(2_000);
+
+        // With protection lapsing after twenty days the epidemic cannot burn
+        // out, and total infections must exceed the population it happened in.
+        assert!(
+            sim.cumulative_infections() > sim.agents(),
+            "only {} infections among {} agents — nobody was reinfected",
+            sim.cumulative_infections(),
+            sim.agents()
+        );
+        assert!(sim.attack_rate() <= 1.0, "attack rate must stay a fraction");
+        assert!(
+            sim.counts()[State::Susceptible as usize] > 0,
+            "waning should keep a susceptible pool alive"
+        );
+    }
+
+    /// Attack rate counts people, not infections, even when people are
+    /// reinfected.
+    #[test]
+    fn attack_rate_stays_a_fraction_under_waning() {
+        let mut params = layered_params(10_000, 8);
+        params.epidemic.waning = WaningParams {
+            enabled: true,
+            duration: GammaSpec::new(15.0, 4.0),
+            residual_protection: 0.0,
+        };
+        let mut sim = Simulation::new(params);
+        sim.run(1_500);
+        assert!(sim.cumulative_infections() > sim.ever_infected_count());
+        assert!((0.0..=1.0).contains(&sim.attack_rate()));
+        assert_eq!(
+            sim.ever_infected_count(),
+            (sim.attack_rate() * 10_000.0).round() as u32
+        );
+    }
+
+    #[test]
+    fn age_targeted_vaccination_picks_the_oldest() {
+        let mut params = aged_params(20_000, 9);
+        params.interventions.vaccination = VaccinationParams {
+            enabled: true,
+            strategy: VaccinationStrategy::AgeTargeted,
+            coverage: 0.1,
+            efficacy: 1.0,
+            ..VaccinationParams::default()
+        };
+        let mut sim = Simulation::new(params);
+        sim.step();
+
+        let bands = sim.age_band().to_vec();
+        let flags_snapshot = sim.agent_flags().to_vec();
+        let vaccinated: Vec<u8> = (0..sim.agents())
+            .filter(|&a| flags_snapshot[a as usize] & flags::VACCINATED != 0)
+            .map(|a| bands[a as usize])
+            .collect();
+        assert!(!vaccinated.is_empty());
+        let mean_band = vaccinated.iter().map(|&b| b as f64).sum::<f64>() / vaccinated.len() as f64;
+        let population_mean = bands.iter().map(|&b| b as f64).sum::<f64>() / bands.len() as f64;
+        assert!(
+            mean_band > population_mean + 1.5,
+            "vaccinated mean band {mean_band} vs population {population_mean}"
+        );
+    }
+
+    #[test]
+    fn age_and_healthcare_stay_deterministic() {
+        let mut params = aged_params(15_000, 10);
+        params.epidemic.waning = WaningParams {
+            enabled: true,
+            ..WaningParams::default()
+        };
+        let mut a = Simulation::new(params.clone());
+        let mut b = Simulation::new(params);
+        a.run(400);
+        b.run(400);
+        assert_eq!(a.history(), b.history());
+        assert_eq!(a.state_bytes(), b.state_bytes());
+        assert_eq!(a.deaths_by_age(), b.deaths_by_age());
+    }
+
+    /// Disabling every new mechanism must leave the original model untouched,
+    /// which is what keeps the M1 validation results reproducible.
+    #[test]
+    fn disabled_extensions_do_not_disturb_the_baseline() {
+        let params = layered_params(20_000, 11);
+        assert!(!params.network.age.enabled);
+        assert!(!params.epidemic.healthcare.enabled);
+        assert!(!params.epidemic.waning.enabled);
+
+        let mut sim = Simulation::new(params);
+        sim.run_to_extinction(4_000);
+        assert_eq!(sim.dead_count(), 0, "deaths without healthcare enabled");
+        assert_eq!(sim.counts()[State::Hospitalised as usize], 0);
+        assert_eq!(sim.counts()[State::Dead as usize], 0);
+        // Without waning nobody is infected twice.
+        assert_eq!(
+            sim.cumulative_infections(),
+            sim.ever_infected_count(),
+            "reinfection occurred with waning disabled"
+        );
     }
 
     #[test]

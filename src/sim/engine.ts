@@ -44,6 +44,9 @@ export interface HistoryRow {
   isolated: number;
   vaccinated: number;
   detected: number;
+  hospitalised: number;
+  dead: number;
+  overflowDeaths: number;
 }
 
 export interface EngineStats {
@@ -77,6 +80,22 @@ export interface EngineStats {
   vaccinated: number;
   /** Cumulative symptomatic cases detected by surveillance. */
   detected: number;
+  /** Severe cases currently under care. */
+  hospitalised: number;
+  /** Cumulative deaths. */
+  dead: number;
+  /** Cumulative deaths among patients admitted with no bed free. */
+  overflowDeaths: number;
+  /** Severe cases treatable at once. */
+  bedCapacity: number;
+  /** Highest simultaneous occupancy reached so far. */
+  peakHospitalised: number;
+  /** Agents per age band. */
+  ageHistogram: Uint32Array;
+  /** Deaths per age band. */
+  deathsByAge: Uint32Array;
+  /** Agents ever infected, per age band. */
+  infectionsByAge: Uint32Array;
 }
 
 /** Outcome of a synchronous throughput measurement. */
@@ -102,6 +121,8 @@ export class TimeSeries {
   recovered: number[] = [];
   incidence: number[] = [];
   isolated: number[] = [];
+  hospitalised: number[] = [];
+  dead: number[] = [];
 
   /** Latest row, for readouts that do not need the whole series. */
   latest: HistoryRow | null = null;
@@ -114,6 +135,8 @@ export class TimeSeries {
     this.recovered = [];
     this.incidence = [];
     this.isolated = [];
+    this.hospitalised = [];
+    this.dead = [];
     this.latest = null;
   }
 
@@ -125,6 +148,8 @@ export class TimeSeries {
     this.recovered.push(row.recovered);
     this.incidence.push(row.newInfections);
     this.isolated.push(row.isolated);
+    this.hospitalised.push(row.hospitalised);
+    this.dead.push(row.dead);
     this.latest = row;
   }
 }
@@ -342,6 +367,9 @@ export class Engine {
         isolated: flat[offset + 8]!,
         vaccinated: flat[offset + 9]!,
         detected: flat[offset + 10]!,
+        hospitalised: flat[offset + 11]!,
+        dead: flat[offset + 12]!,
+        overflowDeaths: flat[offset + 13]!,
       };
       this.series.push(row, this.ticksPerDay);
       this.nextHistoryTick = row.tick + 1;
@@ -370,6 +398,14 @@ export class Engine {
       isolated: this.series.latest?.isolated ?? 0,
       vaccinated: this.series.latest?.vaccinated ?? 0,
       detected: this.series.latest?.detected ?? 0,
+      hospitalised: this.series.latest?.hospitalised ?? 0,
+      dead: this.sandbox.dead_count,
+      overflowDeaths: this.sandbox.overflow_death_count,
+      bedCapacity: this.sandbox.bed_capacity,
+      peakHospitalised: this.sandbox.peak_hospitalised,
+      ageHistogram: this.sandbox.age_histogram(),
+      deathsByAge: this.sandbox.deaths_by_age(),
+      infectionsByAge: this.sandbox.infections_by_age(),
     });
   }
 

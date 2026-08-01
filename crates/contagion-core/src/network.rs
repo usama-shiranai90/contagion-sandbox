@@ -23,8 +23,8 @@ use std::collections::HashSet;
 
 use crate::csr::Csr;
 use crate::params::{
-    CommunityParams, CommunityTopology, HouseholdParams, LAYER_COUNT, Layer, NetworkParams,
-    WorkplaceParams,
+    AGE_BAND_COUNT, AgeParams, CommunityParams, CommunityTopology, HouseholdParams, LAYER_COUNT,
+    Layer, NetworkParams, SCHOOL_BANDS, WORKING_BANDS, WorkplaceParams,
 };
 use crate::rng::{Pcg32, streams};
 
@@ -40,6 +40,8 @@ pub struct ContactNetwork {
     household_count: u32,
     /// Interleaved `x, y` in `[0, 1]`, two entries per agent.
     positions: Vec<f32>,
+    /// Age band per agent. All zero when age structure is disabled.
+    age_band: Vec<u8>,
 }
 
 impl ContactNetwork {
@@ -65,8 +67,19 @@ impl ContactNetwork {
             ((0..n).collect(), n, Vec::new())
         };
 
+        // Ages are drawn before the institution layer, because who goes to
+        // school and who goes to work is decided by them. When age structure is
+        // disabled no draw happens at all, so the generator consumes exactly the
+        // RNG it did before ages existed and every earlier result still
+        // reproduces bit-identically.
+        let age_band = if params.age.enabled {
+            assign_ages(n, &household_of, household_count, &params.age, rng)
+        } else {
+            vec![0u8; n as usize]
+        };
+
         let workplace_edges = if params.enable_workplace {
-            build_workplaces(n, &params.workplace, rng)
+            build_workplaces(n, &params.workplace, &params.age, &age_band, rng)
         } else {
             Vec::new()
         };
@@ -85,6 +98,7 @@ impl ContactNetwork {
             household_of,
             household_count,
             positions,
+            age_band,
         }
     }
 
@@ -124,6 +138,21 @@ impl ContactNetwork {
     #[inline]
     pub fn positions(&self) -> &[f32] {
         &self.positions
+    }
+
+    /// Age band of each agent. All zero when age structure is disabled.
+    #[inline]
+    pub fn age_band(&self) -> &[u8] {
+        &self.age_band
+    }
+
+    /// Number of agents in each age band.
+    pub fn age_histogram(&self) -> [u32; AGE_BAND_COUNT] {
+        let mut counts = [0u32; AGE_BAND_COUNT];
+        for &band in &self.age_band {
+            counts[(band as usize).min(AGE_BAND_COUNT - 1)] += 1;
+        }
+        counts
     }
 
     /// Total degree of an agent across all layers.
@@ -247,11 +276,138 @@ fn build_households(
 }
 
 // ---------------------------------------------------------------------------
+// Age structure
+// ---------------------------------------------------------------------------
+
+/// Bands an adult can be drawn from, in band order.
+///
+/// Must reach the oldest band: leaving 85+ out would silently empty it, and the
+/// oldest band is precisely where the severity ramp does its work.
+const ADULT_BANDS: [usize; 6] = [2, 3, 4, 5, 6, 7];
+
+/// Bands old enough to have dependent children living with them.
+///
+/// Narrower than [`ADULT_BANDS`] on purpose. Without this a household head
+/// drawn at 85+ would be handed toddlers, which is not a household composition
+/// worth simulating.
+const PARENT_BANDS: [usize; 2] = [3, 4];
+
+/// Bands a dependent child can be drawn from.
+const CHILD_BANDS: [usize; 2] = [0, 1];
+
+/// Assigns an age band to every agent, household by household.
+///
+/// Ages are drawn per household rather than independently per agent, because
+/// independent draws would produce households of five unrelated 80-year-olds
+/// and none of the parent-and-children structure that makes the household layer
+/// epidemiologically interesting. The rule is a deliberate heuristic, not a
+/// fitted household-composition model:
+///
+/// - a one-person household is an adult;
+/// - a two-person household is a couple of similar age, or occasionally an
+///   adult with one child;
+/// - a larger household is two adults of working age plus children.
+///
+/// The realised pyramid therefore only approximates `band_weights` — the
+/// household structure constrains it. `ContactNetwork::age_histogram` reports
+/// what was actually produced rather than what was requested, for the same
+/// reason every other measurement in this project reads the realised graph.
+fn assign_ages(
+    n: u32,
+    household_of: &[u32],
+    household_count: u32,
+    params: &AgeParams,
+    rng: &mut Pcg32,
+) -> Vec<u8> {
+    let mut bands = vec![0u8; n as usize];
+    if n == 0 {
+        return bands;
+    }
+
+    // Marginal weights restricted to adults and to children, so a household
+    // role can be filled without rejection-sampling the full pyramid.
+    let adult_weights: Vec<f64> = ADULT_BANDS
+        .iter()
+        .map(|&b| params.band_weights[b].max(0.0))
+        .collect();
+    let child_weights: Vec<f64> = CHILD_BANDS
+        .iter()
+        .map(|&b| params.band_weights[b].max(0.0))
+        .collect();
+    let adults_available = adult_weights.iter().sum::<f64>() > 0.0;
+    let children_available = child_weights.iter().sum::<f64>() > 0.0;
+
+    // Households occupy consecutive index ranges, so one pass over agents
+    // walks households in order without needing a grouping structure.
+    let mut start = 0usize;
+    for _ in 0..household_count {
+        let mut end = start;
+        while end < n as usize && household_of[end] == household_of[start] {
+            end += 1;
+        }
+        let size = end - start;
+        if size == 0 {
+            break;
+        }
+
+        if !adults_available {
+            // Degenerate configuration: nothing to do but leave the default.
+            start = end;
+            continue;
+        }
+
+        let head = ADULT_BANDS[rng.weighted_index(&adult_weights)];
+        bands[start] = head as u8;
+        let can_parent = children_available && PARENT_BANDS.contains(&head);
+
+        for (offset, slot) in (start + 1..end).enumerate() {
+            let is_child = if size == 2 {
+                // A pair is usually a couple; sometimes a lone parent and child.
+                can_parent && rng.bernoulli(0.25)
+            } else {
+                // Larger households: a second adult, then children.
+                can_parent && offset >= 1
+            };
+
+            bands[slot] = if is_child {
+                CHILD_BANDS[rng.weighted_index(&child_weights)] as u8
+            } else {
+                // Partners cluster in age rather than being independent draws.
+                let jitter = rng.below(3) as i32 - 1;
+                let band = (head as i32 + jitter).clamp(
+                    ADULT_BANDS[0] as i32,
+                    ADULT_BANDS[ADULT_BANDS.len() - 1] as i32,
+                );
+                band as u8
+            };
+        }
+
+        start = end;
+    }
+
+    bands
+}
+
+// ---------------------------------------------------------------------------
 // Workplace / school layer
 // ---------------------------------------------------------------------------
 
 /// Assigns agents to institutions and wires each as a small-world graph.
-fn build_workplaces(n: u32, params: &WorkplaceParams, rng: &mut Pcg32) -> Vec<(u32, u32)> {
+///
+/// With age structure enabled the pool is split first: school-age agents are
+/// grouped only with each other and working-age agents only with each other,
+/// while the retired bands attend no institution. That single split is what
+/// makes "close the schools" a distinct intervention from "close the
+/// workplaces" rather than two names for attenuating the same undifferentiated
+/// layer — and it produces age-assortative institutional mixing for free,
+/// without needing a contact matrix bolted onto the transmission loop.
+fn build_workplaces(
+    n: u32,
+    params: &WorkplaceParams,
+    age: &AgeParams,
+    age_band: &[u8],
+    rng: &mut Pcg32,
+) -> Vec<(u32, u32)> {
     if n < 2 || params.participation <= 0.0 {
         return Vec::new();
     }
@@ -264,24 +420,54 @@ fn build_workplaces(n: u32, params: &WorkplaceParams, rng: &mut Pcg32) -> Vec<(u
         ((n as f64 * params.participation.clamp(0.0, 1.0)).round() as usize).min(n as usize);
     let pool = &pool[..participating];
 
+    let mut edges = Vec::new();
+
+    if age.enabled {
+        let in_bands =
+            |agent: u32, bands: &[usize]| bands.contains(&(age_band[agent as usize] as usize));
+        let schools: Vec<u32> = pool
+            .iter()
+            .copied()
+            .filter(|&a| in_bands(a, &SCHOOL_BANDS))
+            .collect();
+        let workplaces: Vec<u32> = pool
+            .iter()
+            .copied()
+            .filter(|&a| in_bands(a, &WORKING_BANDS))
+            .collect();
+        // Retired and pre-school bands belong to neither cohort and are simply
+        // absent from this layer, which is the point.
+        chunk_into_institutions(&schools, params, rng, &mut edges);
+        chunk_into_institutions(&workplaces, params, rng, &mut edges);
+    } else {
+        chunk_into_institutions(pool, params, rng, &mut edges);
+    }
+
+    edges
+}
+
+/// Splits a member pool into institutions and wires each as a small world.
+fn chunk_into_institutions(
+    pool: &[u32],
+    params: &WorkplaceParams,
+    rng: &mut Pcg32,
+    edges: &mut Vec<(u32, u32)>,
+) {
     let min_size = params.min_size.max(2);
     let max_size = params.max_size.max(min_size);
+    let ln_min = (min_size as f64).ln();
+    let ln_max = (max_size as f64).ln();
 
-    let mut edges = Vec::new();
     let mut start = 0usize;
     while start < pool.len() {
         // Log-uniform sizes: many small institutions, a few large ones, without
         // the heavy tail a power law would add on top of the community layer's.
-        let ln_min = (min_size as f64).ln();
-        let ln_max = (max_size as f64).ln();
         let size = (ln_min + rng.unit() * (ln_max - ln_min)).exp().round() as usize;
         let end = (start + size.max(2)).min(pool.len());
         let members = &pool[start..end];
-        small_world_edges(members, params.contacts, params.rewire, rng, &mut edges);
+        small_world_edges(members, params.contacts, params.rewire, rng, edges);
         start = end;
     }
-
-    edges
 }
 
 // ---------------------------------------------------------------------------

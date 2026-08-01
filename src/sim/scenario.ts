@@ -110,24 +110,64 @@ export interface Scenario {
   traceRecallWorkplace: number;
   traceRecallCommunity: number;
   traceQuarantineTicks: number;
+
+  // -- age, severity, healthcare, waning ----------------------------------
+  ageEnabled: boolean;
+  /** Population share per age band. Eight entries, oldest last. */
+  ageBandWeights: AgeBands;
+  /** Relative susceptibility per age band. */
+  ageSusceptibility: AgeBands;
+  /** Probability a symptomatic case becomes severe, per age band. */
+  ageSeverity: AgeBands;
+  /** Probability a severe case dies with a bed available, per age band. */
+  ageFatality: AgeBands;
+
+  healthcareEnabled: boolean;
+  bedsPer100k: number;
+  overflowFatalityMultiplier: number;
+  severeMeanDays: number;
+  severeShape: number;
+
+  waningEnabled: boolean;
+  waningMeanDays: number;
+  waningShape: number;
+  waningResidualProtection: number;
 }
+
+/** Eight per-band values, matching `AGE_BAND_COUNT` in the core. */
+export type AgeBands = [number, number, number, number, number, number, number, number];
+
+/** Age band labels, mirroring `AGE_BAND_LABELS` in the core. */
+export const AGE_BAND_LABELS: readonly string[] = [
+  '0–4',
+  '5–14',
+  '15–24',
+  '25–44',
+  '45–64',
+  '65–74',
+  '75–84',
+  '85+',
+];
 
 export enum VaccinationStrategy {
   Random = 0,
   DegreeTargeted = 1,
   Ring = 2,
+  AgeTargeted = 3,
 }
 
 export const VACCINATION_LABELS: Record<VaccinationStrategy, string> = {
   [VaccinationStrategy.Random]: 'Random',
-  [VaccinationStrategy.DegreeTargeted]: 'Degree-targeted',
+  [VaccinationStrategy.DegreeTargeted]: 'Degree-targeted (most connected)',
   [VaccinationStrategy.Ring]: 'Ring (contacts of cases)',
+  [VaccinationStrategy.AgeTargeted]: 'Age-targeted (oldest first)',
 };
 
 export const VACCINATION_SLUGS: Record<VaccinationStrategy, string> = {
   [VaccinationStrategy.Random]: 'random',
   [VaccinationStrategy.DegreeTargeted]: 'degree',
   [VaccinationStrategy.Ring]: 'ring',
+  [VaccinationStrategy.AgeTargeted]: 'age',
 };
 
 /**
@@ -215,6 +255,27 @@ export const DEFAULT_SCENARIO: Scenario = {
   traceRecallWorkplace: 0.5,
   traceRecallCommunity: 0.05,
   traceQuarantineTicks: 40,
+
+  // All three extensions default off, so the tool opens on the same model the
+  // validation suite measures. Everything below is synthetic — the severity and
+  // fatality ramps in particular are plausible monotonic shapes, not any real
+  // pathogen's numbers.
+  ageEnabled: false,
+  ageBandWeights: [0.045, 0.095, 0.11, 0.25, 0.26, 0.12, 0.08, 0.04],
+  ageSusceptibility: [0.45, 0.55, 0.85, 1, 1, 1, 1, 1],
+  ageSeverity: [0.002, 0.001, 0.004, 0.012, 0.035, 0.08, 0.15, 0.24],
+  ageFatality: [0.01, 0.008, 0.012, 0.03, 0.07, 0.14, 0.26, 0.4],
+
+  healthcareEnabled: false,
+  bedsPer100k: 300,
+  overflowFatalityMultiplier: 2.5,
+  severeMeanDays: 10,
+  severeShape: 3,
+
+  waningEnabled: false,
+  waningMeanDays: 180,
+  waningShape: 4,
+  waningResidualProtection: 0.4,
 };
 
 /** Writes a scenario into a wasm config object, mutating it in place. */
@@ -292,6 +353,23 @@ export function applyScenario(config: SimConfig, scenario: Scenario): SimConfig 
   config.trace_recall_workplace = scenario.traceRecallWorkplace;
   config.trace_recall_community = scenario.traceRecallCommunity;
   config.trace_quarantine_ticks = scenario.traceQuarantineTicks;
+
+  config.age_enabled = scenario.ageEnabled;
+  config.setAgeBandWeights(Float64Array.from(scenario.ageBandWeights));
+  config.setAgeSusceptibility(Float64Array.from(scenario.ageSusceptibility));
+  config.setAgeSeverity(Float64Array.from(scenario.ageSeverity));
+  config.setAgeFatality(Float64Array.from(scenario.ageFatality));
+
+  config.healthcare_enabled = scenario.healthcareEnabled;
+  config.beds_per_100k = scenario.bedsPer100k;
+  config.overflow_fatality_multiplier = scenario.overflowFatalityMultiplier;
+  config.severe_mean_days = scenario.severeMeanDays;
+  config.severe_shape = scenario.severeShape;
+
+  config.waning_enabled = scenario.waningEnabled;
+  config.waning_mean_days = scenario.waningMeanDays;
+  config.waning_shape = scenario.waningShape;
+  config.waning_residual_protection = scenario.waningResidualProtection;
 
   return config;
 }

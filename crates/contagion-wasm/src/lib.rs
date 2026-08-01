@@ -28,8 +28,9 @@ use contagion_core::intervention::{
 };
 use contagion_core::network::ContactNetwork;
 use contagion_core::params::{
-    CommunityParams, CommunityTopology, EpidemicParams, GammaSpec, HouseholdParams, Layer,
-    NetworkParams, SimulationParams, WorkplaceParams,
+    AGE_BAND_COUNT, AGE_BAND_LABELS, AgeParams, CommunityParams, CommunityTopology, EpidemicParams,
+    GammaSpec, HealthcareParams, HouseholdParams, Layer, NetworkParams, SimulationParams,
+    WaningParams, WorkplaceParams,
 };
 use contagion_core::sim::{Simulation, State};
 use contagion_core::theory;
@@ -59,7 +60,7 @@ pub fn history_stride() -> u32 {
     HISTORY_STRIDE as u32
 }
 
-const HISTORY_STRIDE: usize = 11;
+const HISTORY_STRIDE: usize = 14;
 
 /// Every parameter of a run, as a flat struct of primitives.
 ///
@@ -160,6 +161,27 @@ pub struct SimConfig {
     pub trace_recall_workplace: f64,
     pub trace_recall_community: f64,
     pub trace_quarantine_ticks: u32,
+
+    // -- age, severity, healthcare, waning --------------------------------
+    pub age_enabled: bool,
+    pub healthcare_enabled: bool,
+    pub beds_per_100k: f64,
+    pub overflow_fatality_multiplier: f64,
+    pub severe_mean_days: f64,
+    pub severe_shape: f64,
+    pub waning_enabled: bool,
+    pub waning_mean_days: f64,
+    pub waning_shape: f64,
+    pub waning_residual_protection: f64,
+
+    // The four age ramps are eight-element vectors, which `wasm-bindgen` cannot
+    // expose as auto-generated field accessors. Kept private and reached
+    // through the typed-array methods below — thirty-two more scalar fields
+    // would have been the alternative.
+    age_band_weights: [f64; AGE_BAND_COUNT],
+    age_susceptibility: [f64; AGE_BAND_COUNT],
+    age_severity: [f64; AGE_BAND_COUNT],
+    age_fatality: [f64; AGE_BAND_COUNT],
 }
 
 impl Default for SimConfig {
@@ -172,6 +194,9 @@ impl Default for SimConfig {
         let vaccination = &interventions.vaccination;
         let isolation = &interventions.isolation;
         let tracing = &interventions.tracing;
+        let age = &network.age;
+        let healthcare = &epidemic.healthcare;
+        let waning = &epidemic.waning;
         SimConfig {
             agents: network.agents,
             seed: 1.0,
@@ -244,6 +269,22 @@ impl Default for SimConfig {
             trace_recall_workplace: tracing.recall[1],
             trace_recall_community: tracing.recall[2],
             trace_quarantine_ticks: tracing.quarantine_ticks,
+
+            age_enabled: age.enabled,
+            healthcare_enabled: healthcare.enabled,
+            beds_per_100k: healthcare.beds_per_100k,
+            overflow_fatality_multiplier: healthcare.overflow_fatality_multiplier,
+            severe_mean_days: healthcare.severe_duration.mean_days,
+            severe_shape: healthcare.severe_duration.shape,
+            waning_enabled: waning.enabled,
+            waning_mean_days: waning.duration.mean_days,
+            waning_shape: waning.duration.shape,
+            waning_residual_protection: waning.residual_protection,
+
+            age_band_weights: age.band_weights,
+            age_susceptibility: age.susceptibility,
+            age_severity: age.severity,
+            age_fatality: age.fatality,
         }
     }
 }
@@ -255,6 +296,75 @@ impl SimConfig {
     pub fn new() -> SimConfig {
         SimConfig::default()
     }
+
+    /// Population share per age band, oldest last.
+    #[wasm_bindgen(js_name = ageBandWeights)]
+    pub fn age_band_weights(&self) -> Vec<f64> {
+        self.age_band_weights.to_vec()
+    }
+
+    /// Sets the population pyramid. Values beyond the band count are ignored,
+    /// and a short array leaves the remaining bands untouched.
+    #[wasm_bindgen(js_name = setAgeBandWeights)]
+    pub fn set_age_band_weights(&mut self, values: Vec<f64>) {
+        copy_bands(&mut self.age_band_weights, &values);
+    }
+
+    /// Relative susceptibility per age band.
+    #[wasm_bindgen(js_name = ageSusceptibility)]
+    pub fn age_susceptibility(&self) -> Vec<f64> {
+        self.age_susceptibility.to_vec()
+    }
+
+    #[wasm_bindgen(js_name = setAgeSusceptibility)]
+    pub fn set_age_susceptibility(&mut self, values: Vec<f64>) {
+        copy_bands(&mut self.age_susceptibility, &values);
+    }
+
+    /// Probability a symptomatic case becomes severe, per age band.
+    #[wasm_bindgen(js_name = ageSeverity)]
+    pub fn age_severity(&self) -> Vec<f64> {
+        self.age_severity.to_vec()
+    }
+
+    #[wasm_bindgen(js_name = setAgeSeverity)]
+    pub fn set_age_severity(&mut self, values: Vec<f64>) {
+        copy_bands(&mut self.age_severity, &values);
+    }
+
+    /// Probability a severe case dies with a bed available, per age band.
+    #[wasm_bindgen(js_name = ageFatality)]
+    pub fn age_fatality(&self) -> Vec<f64> {
+        self.age_fatality.to_vec()
+    }
+
+    #[wasm_bindgen(js_name = setAgeFatality)]
+    pub fn set_age_fatality(&mut self, values: Vec<f64>) {
+        copy_bands(&mut self.age_fatality, &values);
+    }
+}
+
+/// Copies as many band values as both sides have room for.
+///
+/// Tolerant on purpose: these arrive from a permalink or a live API response,
+/// and a wrong-length array should leave a working configuration rather than
+/// panic across the wasm boundary.
+fn copy_bands(target: &mut [f64; AGE_BAND_COUNT], values: &[f64]) {
+    for (slot, &value) in target.iter_mut().zip(values.iter()) {
+        *slot = value.max(0.0);
+    }
+}
+
+/// Number of age bands the model uses.
+#[wasm_bindgen]
+pub fn age_band_count() -> u32 {
+    AGE_BAND_COUNT as u32
+}
+
+/// Age-band labels, in band order.
+#[wasm_bindgen]
+pub fn age_band_labels() -> Vec<String> {
+    AGE_BAND_LABELS.iter().map(|s| s.to_string()).collect()
 }
 
 impl SimConfig {
@@ -296,6 +406,13 @@ impl SimConfig {
                 min_degree: self.community_min_degree,
                 max_degree: self.community_max_degree,
             },
+            age: AgeParams {
+                enabled: self.age_enabled,
+                band_weights: self.age_band_weights,
+                susceptibility: self.age_susceptibility,
+                severity: self.age_severity,
+                fatality: self.age_fatality,
+            },
             enable_household: self.enable_household,
             enable_workplace: self.enable_workplace,
         }
@@ -321,6 +438,17 @@ impl SimConfig {
             inf_symptomatic: self.inf_symptomatic,
             inf_asymptomatic: self.inf_asymptomatic,
             initial_infections: self.initial_infections,
+            healthcare: HealthcareParams {
+                enabled: self.healthcare_enabled,
+                beds_per_100k: self.beds_per_100k,
+                overflow_fatality_multiplier: self.overflow_fatality_multiplier,
+                severe_duration: GammaSpec::new(self.severe_mean_days, self.severe_shape),
+            },
+            waning: WaningParams {
+                enabled: self.waning_enabled,
+                duration: GammaSpec::new(self.waning_mean_days, self.waning_shape),
+                residual_protection: self.waning_residual_protection,
+            },
         }
     }
 
@@ -328,6 +456,7 @@ impl SimConfig {
         match self.vax_strategy {
             1 => VaccinationStrategy::DegreeTargeted,
             2 => VaccinationStrategy::Ring,
+            3 => VaccinationStrategy::AgeTargeted,
             _ => VaccinationStrategy::Random,
         }
     }
@@ -526,6 +655,9 @@ impl Sandbox {
                 row.isolated,
                 row.vaccinated,
                 row.detected,
+                row.hospitalised,
+                row.dead,
+                row.overflow_deaths,
             ]);
         }
         out
@@ -623,6 +755,48 @@ impl Sandbox {
             out.push(b);
         }
         out
+    }
+
+    /// Severe cases treatable at once, from beds per 100k and population.
+    #[wasm_bindgen(getter)]
+    pub fn bed_capacity(&self) -> u32 {
+        self.sim.bed_capacity()
+    }
+
+    /// Highest simultaneous hospital occupancy reached so far.
+    #[wasm_bindgen(getter)]
+    pub fn peak_hospitalised(&self) -> u32 {
+        self.sim.peak_hospitalised()
+    }
+
+    /// Cumulative deaths.
+    #[wasm_bindgen(getter)]
+    pub fn dead_count(&self) -> u32 {
+        self.sim.dead_count()
+    }
+
+    /// Cumulative deaths among patients admitted with no bed free.
+    #[wasm_bindgen(getter)]
+    pub fn overflow_death_count(&self) -> u32 {
+        self.sim.overflow_death_count()
+    }
+
+    /// Agents per age band.
+    #[wasm_bindgen]
+    pub fn age_histogram(&self) -> Vec<u32> {
+        self.sim.network().age_histogram().to_vec()
+    }
+
+    /// Agents ever infected, per age band.
+    #[wasm_bindgen]
+    pub fn infections_by_age(&self) -> Vec<u32> {
+        self.sim.infections_by_age().to_vec()
+    }
+
+    /// Deaths per age band.
+    #[wasm_bindgen]
+    pub fn deaths_by_age(&self) -> Vec<u32> {
+        self.sim.deaths_by_age().to_vec()
     }
 
     /// Secondary-case counts for agents who have finished being infectious.

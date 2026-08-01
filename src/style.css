@@ -183,6 +183,139 @@ body {
   color: var(--text);
 }
 
+/* -- severe outcomes ------------------------------------------------------- */
+
+.section__subhead {
+  margin: 1.1rem 0 0.6rem !important;
+  font-size: 0.68rem !important;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted) !important;
+}
+
+.capacity {
+  margin-bottom: 1rem;
+}
+
+.capacity__label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 0.78rem;
+  margin-bottom: 0.35rem;
+}
+
+.capacity__label output {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.capacity__track {
+  position: relative;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  overflow: visible;
+}
+
+.capacity__fill {
+  height: 100%;
+  border-radius: 5px 0 0 5px;
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+
+.capacity__fill--over {
+  background: var(--error);
+}
+
+.capacity__peak {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: var(--text);
+}
+
+.agebars {
+  list-style: none;
+  margin: 0 0 0.85rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.agebars li {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 3rem;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.72rem;
+}
+
+.agebars__label {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.agebars__track {
+  position: relative;
+  display: block;
+  height: 10px;
+  background: var(--panel-2);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.agebars__infected,
+.agebars__died {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+}
+
+.agebars__value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.bandeditor {
+  list-style: none;
+  margin: 0 0 0.85rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.bandeditor li {
+  display: grid;
+  grid-template-columns: 3.4rem 1fr 2.9rem;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.bandeditor__label {
+  font-size: 0.7rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bandeditor output {
+  font-size: 0.68rem;
+  text-align: right;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.bandeditor input[type='range'] {
+  width: 100%;
+}
+
 /* -- real-data comparison chart -------------------------------------------- */
 
 .compare-chart {

@@ -139,6 +139,117 @@ function parse(data: JsonStatResponse): CountryHouseholdDistribution[] {
   return out.length > 0 ? out : FALLBACK;
 }
 
+// ---------------------------------------------------------------------------
+// Population by age — dataset demo_pjangroup
+// ---------------------------------------------------------------------------
+
+/**
+ * The five-year Eurostat bands that tile each simulator band, in band order.
+ *
+ * This mapping is exact rather than approximate, which is why the simulator's
+ * band boundaries were chosen as they were: summing these groups reproduces a
+ * country's published total population exactly, verified against the live
+ * endpoint before this was wired in.
+ *
+ * The dataset also publishes overlapping aggregates — `TOTAL`, `Y_GE75`,
+ * `Y_GE80` — which must be excluded or the population would be counted more
+ * than once. Only the disjoint groups below are read.
+ */
+const AGE_GROUPS: readonly (readonly string[])[] = [
+  ['Y_LT5'],
+  ['Y5-9', 'Y10-14'],
+  ['Y15-19', 'Y20-24'],
+  ['Y25-29', 'Y30-34', 'Y35-39', 'Y40-44'],
+  ['Y45-49', 'Y50-54', 'Y55-59', 'Y60-64'],
+  ['Y65-69', 'Y70-74'],
+  ['Y75-79', 'Y80-84'],
+  ['Y_GE85'],
+];
+
+const AGE_URL =
+  'https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/demo_pjangroup' +
+  '?format=JSON&lang=EN&sex=T&unit=NR';
+
+export interface CountryAgePyramid {
+  code: string;
+  name: string;
+  /** Share of population in each simulator band. Sums to 1. */
+  weights: number[];
+}
+
+interface AgeJsonStat {
+  dimension: {
+    geo: { category: { index: Record<string, number>; label: Record<string, string> } };
+    age: { category: { index: Record<string, number> } };
+  };
+  size: number[];
+  value: Record<number, number>;
+}
+
+const AGE_FALLBACK: CountryAgePyramid[] = [
+  {
+    code: 'DE',
+    name: 'Germany (offline snapshot)',
+    weights: [0.047, 0.093, 0.099, 0.253, 0.276, 0.113, 0.077, 0.032],
+  },
+];
+
+let ageCache: Promise<CountryAgePyramid[]> | null = null;
+
+/** Fetches real population pyramids, or the bundled fallback on failure. */
+export function fetchAgePyramids(): Promise<CountryAgePyramid[]> {
+  ageCache ??= loadAges();
+  return ageCache;
+}
+
+async function loadAges(): Promise<CountryAgePyramid[]> {
+  try {
+    const response = await fetch(`${AGE_URL}&time=2023`);
+    if (!response.ok) throw new Error(`Eurostat responded ${response.status}`);
+    return parseAges((await response.json()) as AgeJsonStat);
+  } catch {
+    return AGE_FALLBACK;
+  }
+}
+
+function parseAges(data: AgeJsonStat): CountryAgePyramid[] {
+  const geoIndex = data.dimension.geo.category.index;
+  const geoLabel = data.dimension.geo.category.label;
+  const ageIndex = data.dimension.age.category.index;
+  // Dimension order is [freq, unit, sex, age, geo, time]; the query pins every
+  // dimension except age and geo to a single value, so the flat index reduces
+  // to `agePos * geoSize + geoPos`.
+  const geoSize = data.size[4] ?? Object.keys(geoIndex).length;
+
+  const out: CountryAgePyramid[] = [];
+  for (const [code, geoPos] of Object.entries(geoIndex)) {
+    if (AGGREGATE_PREFIX.test(code)) continue;
+
+    const counts = AGE_GROUPS.map((group) =>
+      group.reduce<number | undefined>((sum, groupCode) => {
+        if (sum === undefined) return undefined;
+        const agePos = ageIndex[groupCode];
+        if (agePos === undefined) return undefined;
+        const value = data.value[agePos * geoSize + geoPos];
+        return value === undefined ? undefined : sum + value;
+      }, 0),
+    );
+
+    if (!counts.every((c): c is number => typeof c === 'number')) continue;
+    const total = counts.reduce((a, b) => a + b, 0);
+    if (total <= 0) continue;
+
+    out.push({
+      code,
+      name: geoLabel[code] ?? code,
+      weights: counts.map((c) => c / total),
+    });
+  }
+
+  out.sort((a, b) => a.name.localeCompare(b.name));
+  return out.length > 0 ? out : AGE_FALLBACK;
+}
+
 /** Normalises a percentage distribution to the weights the core expects. */
 export function distributionToWeights(
   distribution: readonly [number, number, number, number, number, number],

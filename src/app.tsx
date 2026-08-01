@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { ticks_per_day } from '@wasm';
+import { age_band_count, state_count, ticks_per_day } from '@wasm';
 import { EpidemicChart } from './chart/curve';
 import { ControlPanel } from './components/ControlPanel';
 import { InterventionPanel } from './components/InterventionPanel';
 import { NetworkGraph } from './components/NetworkGraph';
+import { OutcomesPanel } from './components/OutcomesPanel';
+import { PopulationPanel } from './components/PopulationPanel';
 import { RealDataPanel } from './components/RealDataPanel';
 import { StatsPanel } from './components/StatsPanel';
 import { STATE_CSS, STATE_NAMES } from './render/palette';
@@ -42,6 +44,10 @@ const NETWORK_KEYS: readonly (keyof Scenario)[] = [
   'communityMaxDegree',
   'enableHousehold',
   'householdSizeWeights',
+  // Age assignment happens during network construction and decides who goes to
+  // school versus work, so changing any of it needs the graph rebuilt.
+  'ageEnabled',
+  'ageBandWeights',
   'enableWorkplace',
   'workplaceParticipation',
   'workplaceMinSize',
@@ -81,7 +87,7 @@ export function App() {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [ticksPerFrame, setTicksPerFrame] = useState(4);
-  const [tab, setTab] = useState<'model' | 'interventions' | 'spread'>('model');
+  const [tab, setTab] = useState<'model' | 'interventions' | 'population' | 'spread'>('model');
   const [mainView, setMainView] = useState<'field' | 'network'>('field');
   // Bumped every time the contact network is actually regenerated, so the
   // network-graph inspector knows a previously sampled subgraph's node indices
@@ -103,6 +109,11 @@ export function App() {
     (scenario.attWorkplaceFactor < 1 ? 1 : 0) +
     (scenario.attCommunityFactor < 1 ? 1 : 0);
 
+  const activeExtensions =
+    (scenario.ageEnabled ? 1 : 0) +
+    (scenario.healthcareEnabled ? 1 : 0) +
+    (scenario.waningEnabled ? 1 : 0);
+
   // -- one-time setup ------------------------------------------------------
   useEffect(() => {
     let cancelled = false;
@@ -112,7 +123,12 @@ export function App() {
         await initWasm();
         if (cancelled) return;
         // Guard the constants the UI mirrors from the core against drift.
-        assertConstantsMatchWasm(ticks_per_day());
+        assertConstantsMatchWasm(
+          ticks_per_day(),
+          state_count(),
+          age_band_count(),
+          STATE_NAMES.length,
+        );
 
         const canvas = canvasRef.current;
         const chartHost = chartHostRef.current;
@@ -319,6 +335,9 @@ export function App() {
             label="Ever infected"
             value={stats ? `${(stats.attackRate * 100).toFixed(1)}%` : '—'}
           />
+          {scenario.healthcareEnabled && (
+            <Readout label="Deaths" value={stats ? formatCount(stats.dead) : '—'} />
+          )}
         </div>
       </header>
 
@@ -438,6 +457,15 @@ export function App() {
             </button>
             <button
               role="tab"
+              aria-selected={tab === 'population'}
+              class={tab === 'population' ? 'tab tab--active' : 'tab'}
+              onClick={() => setTab('population')}
+            >
+              People
+              {activeExtensions > 0 && <span class="tab__badge">{activeExtensions}</span>}
+            </button>
+            <button
+              role="tab"
               aria-selected={tab === 'spread'}
               class={tab === 'spread' ? 'tab tab--active' : 'tab'}
               onClick={() => setTab('spread')}
@@ -467,9 +495,13 @@ export function App() {
           {tab === 'interventions' && (
             <InterventionPanel scenario={scenario} onChange={patchScenario} />
           )}
+          {tab === 'population' && (
+            <PopulationPanel scenario={scenario} onChange={patchScenario} />
+          )}
           {tab === 'spread' && (
             <div class="panel">
               <SecondaryCases summary={summary} />
+              <OutcomesPanel stats={stats} scenario={scenario} />
             </div>
           )}
           <StatsPanel stats={stats} />

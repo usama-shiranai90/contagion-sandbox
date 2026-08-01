@@ -21,11 +21,36 @@ export function daysToTicks(days: number): number {
   return Math.round(days * TICKS_PER_DAY);
 }
 
-/** Throws if the mirrored constants have drifted from the core. */
-export function assertConstantsMatchWasm(wasmTicksPerDay: number): void {
+/** Number of age bands. Mirrors `AGE_BAND_COUNT` in the core. */
+export const AGE_BAND_COUNT = 8;
+
+/**
+ * Throws if the mirrored constants have drifted from the core.
+ *
+ * The state count matters more than it looks: the WebGL shader declares its
+ * palette and depth arrays at exactly that length, so a core that grew a
+ * compartment without the UI following would index past the end of a uniform
+ * array and render garbage rather than fail loudly.
+ */
+export function assertConstantsMatchWasm(
+  wasmTicksPerDay: number,
+  wasmStateCount: number,
+  wasmAgeBandCount: number,
+  uiStateCount: number,
+): void {
   if (wasmTicksPerDay !== TICKS_PER_DAY) {
     throw new Error(
       `tick resolution mismatch: core reports ${wasmTicksPerDay} ticks/day, UI assumes ${TICKS_PER_DAY}`,
+    );
+  }
+  if (wasmStateCount !== uiStateCount) {
+    throw new Error(
+      `state count mismatch: core reports ${wasmStateCount} states, UI palette has ${uiStateCount}`,
+    );
+  }
+  if (wasmAgeBandCount !== AGE_BAND_COUNT) {
+    throw new Error(
+      `age band mismatch: core reports ${wasmAgeBandCount} bands, UI assumes ${AGE_BAND_COUNT}`,
     );
   }
 }

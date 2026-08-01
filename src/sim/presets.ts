@@ -110,6 +110,48 @@ export const PRESETS: Preset[] = [
     },
   },
   {
+    id: 'flatten-the-curve',
+    title: 'Why flattening the curve works',
+    summary:
+      'An epidemic with age-graded severity and a hospital system that can treat 60 severe cases per 100,000 at once.',
+    tryThis:
+      'Watch the occupancy bar in the Spread tab go past 100%, then attenuate the workplace and community layers under Interventions. The number of people infected barely moves — the number who die does, because severe cases stop arriving faster than they can be treated.',
+    scenario: {
+      ...DEFAULT_SCENARIO,
+      agents: 100_000,
+      topology: Topology.WattsStrogatz,
+      beta: 0.05,
+      ageEnabled: true,
+      healthcareEnabled: true,
+      bedsPer100k: 60,
+    },
+  },
+  {
+    id: 'who-to-vaccinate',
+    title: 'Who should get the vaccine first?',
+    summary:
+      'Too few doses to stop the epidemic, an age-graded severity ramp, and two defensible answers: protect the people most likely to die, or the people most likely to spread.',
+    tryThis:
+      'Switch targeting between Age-targeted and Degree-targeted and watch deaths and total infections move in opposite directions. Degree-targeting infects fewer people; age-targeting kills far fewer. Neither is simply better — they optimise different things.',
+    scenario: {
+      ...DEFAULT_SCENARIO,
+      agents: 100_000,
+      topology: Topology.BarabasiAlbert,
+      communityAttachment: 4,
+      // Deliberately past the point where 15% coverage could stop the epidemic.
+      // Below it, degree-targeting pushes R under 1 and wins on both counts —
+      // there is no dilemma to teach when one option simply ends the outbreak.
+      beta: 0.09,
+      ageEnabled: true,
+      healthcareEnabled: true,
+      bedsPer100k: 120,
+      vaxEnabled: true,
+      vaxStrategy: VaccinationStrategy.AgeTargeted,
+      vaxCoverage: 0.15,
+      vaxEfficacy: 0.9,
+    },
+  },
+  {
     id: 'tracing-disappoints',
     title: 'Why contact tracing disappoints',
     summary:

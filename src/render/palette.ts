@@ -14,6 +14,8 @@ export const STATE_NAMES = [
   'Symptomatic',
   'Asymptomatic',
   'Recovered',
+  'Hospitalised',
+  'Dead',
 ] as const;
 
 export const STATE_COUNT = STATE_NAMES.length;
@@ -29,12 +31,14 @@ export const STATE_COUNT = STATE_NAMES.length;
  * violet, all three infectious states are warm, and recovery returns to blue.
  */
 export const STATE_COLORS: readonly (readonly [number, number, number])[] = [
-  [0.13, 0.15, 0.18], // Susceptible  #21262d
-  [0.64, 0.44, 0.97], // Exposed      #a371f7
+  [0.13, 0.15, 0.18], // Susceptible    #21262d
+  [0.64, 0.44, 0.97], // Exposed        #a371f7
   [0.94, 0.53, 0.24], // Presymptomatic #f0883e
-  [0.97, 0.32, 0.29], // Symptomatic  #f85149
-  [1.0, 0.83, 0.24], // Asymptomatic #ffd33d
-  [0.35, 0.65, 1.0], // Recovered    #58a6ff
+  [0.97, 0.32, 0.29], // Symptomatic    #f85149
+  [1.0, 0.83, 0.24], // Asymptomatic    #ffd33d
+  [0.35, 0.65, 1.0], // Recovered       #58a6ff
+  [1.0, 1.0, 1.0], // Hospitalised      #ffffff
+  [0.42, 0.46, 0.51], // Dead           #6b7681
 ];
 
 /** CSS colours for the chart and legend, in the same order. */
@@ -45,6 +49,14 @@ export const STATE_CSS = [
   '#f85149',
   '#ffd33d',
   '#58a6ff',
+  // Hospitalised is the brightest thing on screen: it is rare, it is the
+  // state the capacity story turns on, and a rare state rendered subtly is a
+  // rare state nobody sees.
+  '#ffffff',
+  // Dead is deliberately the flattest, least saturated colour in the palette.
+  // These are people; a vivid alarm colour would be editorialising, and it
+  // would also drown out the live epidemic simply by accumulating.
+  '#6b7681',
 ] as const;
 
 /**
@@ -62,7 +74,9 @@ export const STATE_DEPTH = [
   0.95, // Susceptible — furthest back
   0.55, // Exposed
   0.35, // Presymptomatic
-  0.25, // Symptomatic — frontmost
+  0.25, // Symptomatic
   0.3, // Asymptomatic
   0.85, // Recovered
+  0.15, // Hospitalised — frontmost; rare, and the state that matters most
+  0.8, // Dead — ahead of recovered, behind everything live
 ];

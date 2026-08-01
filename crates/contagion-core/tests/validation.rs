@@ -899,6 +899,169 @@ fn degree_targeted_vaccination_beats_random_on_scale_free_networks() {
 }
 
 // ---------------------------------------------------------------------------
+// M5 — severity, capacity, and who to vaccinate
+// ---------------------------------------------------------------------------
+
+/// Builds an aged, healthcare-enabled scenario on the full three-layer network.
+fn severe_outcome_params(agents: u32, seed: u64, beds_per_100k: f64) -> SimulationParams {
+    let mut params = SimulationParams {
+        seed,
+        network: NetworkParams {
+            agents,
+            community: CommunityParams {
+                topology: CommunityTopology::WattsStrogatz,
+                mean_degree: 8.0,
+                ..CommunityParams::default()
+            },
+            age: contagion_core::params::AgeParams {
+                enabled: true,
+                ..Default::default()
+            },
+            ..NetworkParams::default()
+        },
+        epidemic: EpidemicParams {
+            beta: 0.05,
+            ..EpidemicParams::default()
+        },
+        ..SimulationParams::default()
+    };
+    params.epidemic.healthcare = contagion_core::params::HealthcareParams {
+        enabled: true,
+        beds_per_100k,
+        ..Default::default()
+    };
+    params
+}
+
+/// Flattening the curve: capacity changes who dies without changing who is
+/// infected.
+///
+/// This is the mechanism behind the most-repeated piece of epidemic advice
+/// there is, and it is invisible in the infection curve — which is exactly why
+/// it is worth modelling rather than asserting. Both runs use the same network,
+/// the same seed and the same transmission parameters; only the number of beds
+/// differs.
+#[test]
+fn hospital_capacity_changes_deaths_without_changing_infections() {
+    const AGENTS: u32 = 60_000;
+    const SEEDS: u64 = 4;
+
+    println!("\n--- M5: hospital capacity ---");
+    println!(
+        "{:<18} {:>12} {:>10} {:>16}",
+        "beds / 100k", "ever infected", "deaths", "deaths, no bed"
+    );
+
+    let measure = |beds: f64| {
+        let mut attack = Vec::new();
+        let mut deaths = Vec::new();
+        let mut overflow = Vec::new();
+        for seed in 0..SEEDS {
+            let mut sim = Simulation::new(severe_outcome_params(AGENTS, seed + 1, beds));
+            sim.run_to_extinction(6_000);
+            attack.push(sim.attack_rate());
+            deaths.push(sim.dead_count() as f64);
+            overflow.push(sim.overflow_death_count() as f64);
+        }
+        (
+            stats::mean(&attack),
+            stats::mean(&deaths),
+            stats::mean(&overflow),
+        )
+    };
+
+    let (attack_scarce, deaths_scarce, overflow_scarce) = measure(25.0);
+    let (attack_ample, deaths_ample, overflow_ample) = measure(100_000.0);
+
+    println!(
+        "{:<18} {attack_scarce:>12.4} {deaths_scarce:>10.1} {overflow_scarce:>16.1}",
+        "25"
+    );
+    println!(
+        "{:<18} {attack_ample:>12.4} {deaths_ample:>10.1} {overflow_ample:>16.1}",
+        "unlimited"
+    );
+    println!(
+        "excess deaths from scarcity: {:.0}% more",
+        (deaths_scarce / deaths_ample.max(1.0) - 1.0) * 100.0
+    );
+
+    assert!(
+        (attack_scarce - attack_ample).abs() < 0.02,
+        "capacity must not change who gets infected: {attack_scarce:.4} vs {attack_ample:.4}"
+    );
+    assert_eq!(overflow_ample, 0.0, "unlimited capacity overflowed");
+    assert!(overflow_scarce > 0.0, "scarce capacity never overflowed");
+    assert!(
+        deaths_scarce > deaths_ample * 1.2,
+        "scarcity should cost lives: {deaths_scarce:.1} vs {deaths_ample:.1}"
+    );
+}
+
+/// Age-targeted and degree-targeted vaccination optimise different things, and
+/// below herd-protection coverage neither dominates.
+///
+/// Guards the claim the "Who should get the vaccine first?" scenario makes. The
+/// dilemma is real only where the doses cannot stop the epidemic outright: give
+/// degree-targeting enough coverage to push R under one and it wins on both
+/// counts, and there is nothing left to decide. The parameters here sit
+/// deliberately past that point.
+#[test]
+fn age_and_degree_targeting_optimise_different_things() {
+    const AGENTS: u32 = 60_000;
+    const SEEDS: u64 = 4;
+
+    let build = |strategy: VaccinationStrategy| {
+        let mut infections = Vec::new();
+        let mut deaths = Vec::new();
+        for seed in 0..SEEDS {
+            let mut params = severe_outcome_params(AGENTS, seed + 1, 120.0);
+            params.network.community.topology = CommunityTopology::BarabasiAlbert;
+            params.network.community.attachment = 4;
+            params.epidemic.beta = 0.09;
+            params.interventions.vaccination = VaccinationParams {
+                enabled: true,
+                strategy,
+                coverage: 0.15,
+                efficacy: 0.9,
+                ..VaccinationParams::default()
+            };
+            let mut sim = Simulation::new(params);
+            sim.run_to_extinction(8_000);
+            infections.push(sim.attack_rate());
+            deaths.push(sim.dead_count() as f64);
+        }
+        (stats::mean(&infections), stats::mean(&deaths))
+    };
+
+    let (degree_infections, degree_deaths) = build(VaccinationStrategy::DegreeTargeted);
+    let (age_infections, age_deaths) = build(VaccinationStrategy::AgeTargeted);
+
+    println!("\n--- M5: who to vaccinate first ---");
+    println!(
+        "{:<20} {:>14} {:>10}",
+        "strategy", "ever infected", "deaths"
+    );
+    println!(
+        "{:<20} {degree_infections:>14.4} {degree_deaths:>10.1}",
+        "degree-targeted"
+    );
+    println!(
+        "{:<20} {age_infections:>14.4} {age_deaths:>10.1}",
+        "age-targeted"
+    );
+
+    assert!(
+        degree_infections < age_infections,
+        "degree targeting should suppress more infection: {degree_infections:.4} vs {age_infections:.4}"
+    );
+    assert!(
+        age_deaths < degree_deaths,
+        "age targeting should save more lives: {age_deaths:.1} vs {degree_deaths:.1}"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Validation 5 — determinism
 // ---------------------------------------------------------------------------
 

@@ -1,3 +1,4 @@
+import { AGE_BAND_COUNT } from './constants';
 import { DEFAULT_SCENARIO, Topology, VaccinationStrategy, type Scenario } from './scenario';
 
 /**
@@ -54,7 +55,24 @@ interface FieldSpec {
  */
 const HOUSEHOLD_WEIGHT_KEYS = ['hw1', 'hw2', 'hw3', 'hw4', 'hw5', 'hw6'] as const;
 
-const FIELDS: Record<Exclude<keyof Scenario, 'householdSizeWeights'>, FieldSpec> = {
+/**
+ * Scenario fields that are per-band arrays rather than scalars.
+ *
+ * Same reasoning as the household weights above, generalised: each gets a key
+ * prefix, and band `i` is encoded as `prefix{i+1}`, omitted when it equals its
+ * default. Five array fields across fourteen bands would otherwise have meant
+ * thirty-eight more entries in `FIELDS`.
+ */
+const BAND_ARRAY_FIELDS = [
+  { field: 'ageBandWeights', prefix: 'aw' },
+  { field: 'ageSusceptibility', prefix: 'asu' },
+  { field: 'ageSeverity', prefix: 'asv' },
+  { field: 'ageFatality', prefix: 'afa' },
+] as const satisfies readonly { field: keyof Scenario; prefix: string }[];
+
+type ArrayScenarioKey = 'householdSizeWeights' | (typeof BAND_ARRAY_FIELDS)[number]['field'];
+
+const FIELDS: Record<Exclude<keyof Scenario, ArrayScenarioKey>, FieldSpec> = {
   agents: { key: 'n', kind: { kind: 'int', min: 100, max: 1_000_000 } },
   seed: { key: 'seed', kind: { kind: 'int', min: 0, max: 2 ** 40 } },
 
@@ -128,13 +146,24 @@ const FIELDS: Record<Exclude<keyof Scenario, 'householdSizeWeights'>, FieldSpec>
   traceRecallWorkplace: { key: 'trrw', kind: { kind: 'number', min: 0, max: 1 } },
   traceRecallCommunity: { key: 'trrc', kind: { kind: 'number', min: 0, max: 1 } },
   traceQuarantineTicks: { key: 'trq', kind: { kind: 'int', min: 1, max: 500 } },
+
+  ageEnabled: { key: 'age', kind: { kind: 'bool' } },
+  healthcareEnabled: { key: 'hc', kind: { kind: 'bool' } },
+  bedsPer100k: { key: 'beds', kind: { kind: 'number', min: 0, max: 100_000 } },
+  overflowFatalityMultiplier: { key: 'ofm', kind: { kind: 'number', min: 1, max: 20 } },
+  severeMeanDays: { key: 'sev', kind: { kind: 'number', min: 0.1, max: 120 } },
+  severeShape: { key: 'sevk', kind: { kind: 'number', min: 0.1, max: 50 } },
+  waningEnabled: { key: 'wan', kind: { kind: 'bool' } },
+  waningMeanDays: { key: 'wand', kind: { kind: 'number', min: 1, max: 3650 } },
+  waningShape: { key: 'wank', kind: { kind: 'number', min: 0.1, max: 50 } },
+  waningResidualProtection: { key: 'wanr', kind: { kind: 'number', min: 0, max: 1 } },
 };
 
 const FIELD_ENTRIES = Object.entries(FIELDS) as [
-  Exclude<keyof Scenario, 'householdSizeWeights'>,
+  Exclude<keyof Scenario, ArrayScenarioKey>,
   FieldSpec,
 ][];
-const BY_KEY = new Map<string, [Exclude<keyof Scenario, 'householdSizeWeights'>, FieldSpec]>(
+const BY_KEY = new Map<string, [Exclude<keyof Scenario, ArrayScenarioKey>, FieldSpec]>(
   FIELD_ENTRIES.map(([name, spec]) => [spec.key, [name, spec]]),
 );
 
@@ -166,6 +195,17 @@ export function encodeScenario(scenario: Scenario): string {
     }
   }
 
+  for (const { field, prefix } of BAND_ARRAY_FIELDS) {
+    const values = scenario[field];
+    const defaults = DEFAULT_SCENARIO[field];
+    for (let i = 0; i < values.length; i++) {
+      const value = values[i];
+      if (value !== undefined && value !== defaults[i]) {
+        parts.push(`${prefix}${i + 1}=${formatNumber(value, 5)}`);
+      }
+    }
+  }
+
   return parts.join('&');
 }
 
@@ -174,9 +214,16 @@ export function encodeScenario(scenario: Scenario): string {
  * the defaults. Never throws.
  */
 export function decodeScenario(hash: string): Scenario {
+  // Array fields are cloned, not shared: decoding must never hand back a
+  // scenario that aliases the module-level defaults, or the first edit would
+  // rewrite the defaults for every subsequent decode.
   const scenario: Scenario = {
     ...DEFAULT_SCENARIO,
     householdSizeWeights: [...DEFAULT_SCENARIO.householdSizeWeights],
+    ageBandWeights: [...DEFAULT_SCENARIO.ageBandWeights],
+    ageSusceptibility: [...DEFAULT_SCENARIO.ageSusceptibility],
+    ageSeverity: [...DEFAULT_SCENARIO.ageSeverity],
+    ageFatality: [...DEFAULT_SCENARIO.ageFatality],
   };
   const trimmed = hash.replace(/^#/, '');
   if (!trimmed) return scenario;
@@ -199,6 +246,15 @@ export function decodeScenario(hash: string): Scenario {
       continue;
     }
 
+    const band = matchBandKey(key);
+    if (band) {
+      const parsed = parseValue(raw, { kind: 'number', min: 0, max: 1 });
+      if (typeof parsed === 'number') {
+        (scenario[band.field] as number[])[band.index] = parsed;
+      }
+      continue;
+    }
+
     const entry = BY_KEY.get(key);
     if (!entry) continue;
     const [name, spec] = entry;
@@ -211,6 +267,26 @@ export function decodeScenario(hash: string): Scenario {
     }
   }
   return scenario;
+}
+
+/**
+ * Resolves a per-band key such as `asv3` to its field and zero-based index.
+ *
+ * Returns `undefined` for anything that is not a band key, or whose index is
+ * outside the band count — a hand-edited `asv99` should be ignored, not written
+ * past the end of an eight-element array.
+ */
+function matchBandKey(
+  key: string,
+): { field: (typeof BAND_ARRAY_FIELDS)[number]['field']; index: number } | undefined {
+  for (const { field, prefix } of BAND_ARRAY_FIELDS) {
+    if (!key.startsWith(prefix)) continue;
+    const suffix = key.slice(prefix.length);
+    if (!/^\d+$/.test(suffix)) continue;
+    const index = Number(suffix) - 1;
+    if (index >= 0 && index < AGE_BAND_COUNT) return { field, index };
+  }
+  return undefined;
 }
 
 function parseValue(raw: string, kind: FieldKind): number | boolean | undefined {

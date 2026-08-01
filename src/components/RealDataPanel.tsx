@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'preact/hooks';
 import {
   distributionToWeights,
+  fetchAgePyramids,
   fetchHouseholdDistributions,
+  type CountryAgePyramid,
   type CountryHouseholdDistribution,
 } from '../data/eurostat';
-import { DEFAULT_SCENARIO, type Scenario } from '../sim/scenario';
+import { AGE_BAND_LABELS, DEFAULT_SCENARIO, type Scenario } from '../sim/scenario';
 
 interface Props {
   scenario: Scenario;
@@ -164,7 +166,134 @@ export function RealDataPanel({ scenario, onChange }: Props) {
           )}
         </>
       )}
+
+      <AgePyramidComparison scenario={scenario} onChange={onChange} />
     </section>
+  );
+}
+
+/**
+ * Real population pyramids, from the same source and under the same caveats as
+ * the household distribution above.
+ *
+ * Only offered when age structure is enabled, because loading a pyramid into a
+ * model that does not use ages would change nothing and imply otherwise.
+ */
+function AgePyramidComparison({ scenario, onChange }: Props) {
+  const [countries, setCountries] = useState<CountryAgePyramid[] | null>(null);
+  const [selectedCode, setSelectedCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!scenario.ageEnabled) return;
+    let cancelled = false;
+    fetchAgePyramids().then((list) => {
+      if (cancelled) return;
+      setCountries(list);
+      setSelectedCode((current) => current ?? list[0]?.code ?? null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [scenario.ageEnabled]);
+
+  if (!scenario.ageEnabled) {
+    return (
+      <>
+        <h2 class="section__subhead">Population pyramid</h2>
+        <p class="note">
+          Enable age structure under <strong>People</strong> to compare the
+          synthetic pyramid against a real country's.
+        </p>
+      </>
+    );
+  }
+
+  const selected = countries?.find((c) => c.code === selectedCode) ?? null;
+  const syntheticTotal = scenario.ageBandWeights.reduce((a, b) => a + b, 0) || 1;
+
+  return (
+    <>
+      <h2 class="section__subhead">Population pyramid</h2>
+      {!countries && <p class="note">Loading real population data…</p>}
+      {countries && (
+        <>
+          <label class="field">
+            <span class="field__label">Country</span>
+            <select
+              value={selectedCode ?? ''}
+              onChange={(e) => setSelectedCode((e.target as HTMLSelectElement).value)}
+            >
+              {countries.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {selected && (
+            <>
+              <ul class="agebars">
+                {AGE_BAND_LABELS.map((label, i) => {
+                  const synthetic = (scenario.ageBandWeights[i] ?? 0) / syntheticTotal;
+                  const real = selected.weights[i] ?? 0;
+                  const scale = 1 / Math.max(...selected.weights, ...scenario.ageBandWeights, 0.01);
+                  return (
+                    <li key={label}>
+                      <span class="agebars__label">{label}</span>
+                      <span class="agebars__track">
+                        <span
+                          class="agebars__infected"
+                          style={{
+                            width: `${synthetic * scale * 100}%`,
+                            background: 'var(--muted)',
+                          }}
+                        />
+                        <span
+                          class="agebars__died"
+                          style={{ width: `${real * scale * 100}%`, background: 'var(--accent)' }}
+                        />
+                      </span>
+                      <span class="agebars__value">{(real * 100).toFixed(1)}%</span>
+                    </li>
+                  );
+                })}
+              </ul>
+              <div class="compare-chart__legend">
+                <span>
+                  <i class="compare-chart__swatch compare-chart__swatch--synthetic" />
+                  Synthetic
+                </span>
+                <span>
+                  <i class="compare-chart__swatch compare-chart__swatch--real" />
+                  {selected.name}
+                </span>
+              </div>
+              <div class="transport">
+                <button
+                  class="button button--primary"
+                  onClick={() =>
+                    onChange({
+                      ageBandWeights: [...selected.weights] as Scenario['ageBandWeights'],
+                    })
+                  }
+                >
+                  Use {selected.name}'s pyramid
+                </button>
+                <button
+                  class="button"
+                  onClick={() =>
+                    onChange({ ageBandWeights: [...DEFAULT_SCENARIO.ageBandWeights] })
+                  }
+                >
+                  Reset
+                </button>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </>
   );
 }
 
