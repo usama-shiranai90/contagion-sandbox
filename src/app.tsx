@@ -3,6 +3,8 @@ import { ticks_per_day } from '@wasm';
 import { EpidemicChart } from './chart/curve';
 import { ControlPanel } from './components/ControlPanel';
 import { InterventionPanel } from './components/InterventionPanel';
+import { NetworkGraph } from './components/NetworkGraph';
+import { RealDataPanel } from './components/RealDataPanel';
 import { StatsPanel } from './components/StatsPanel';
 import { STATE_CSS, STATE_NAMES } from './render/palette';
 import { AgentRenderer } from './render/renderer';
@@ -39,6 +41,7 @@ const NETWORK_KEYS: readonly (keyof Scenario)[] = [
   'communityMinDegree',
   'communityMaxDegree',
   'enableHousehold',
+  'householdSizeWeights',
   'enableWorkplace',
   'workplaceParticipation',
   'workplaceMinSize',
@@ -79,6 +82,11 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [ticksPerFrame, setTicksPerFrame] = useState(4);
   const [tab, setTab] = useState<'model' | 'interventions' | 'spread'>('model');
+  const [mainView, setMainView] = useState<'field' | 'network'>('field');
+  // Bumped every time the contact network is actually regenerated, so the
+  // network-graph inspector knows a previously sampled subgraph's node indices
+  // may no longer refer to the same agents and it needs to resample.
+  const [networkVersion, setNetworkVersion] = useState(0);
 
   /** Whether the user has moved away from the preset they loaded. */
   const presetModified =
@@ -141,6 +149,7 @@ export function App() {
         engine.build(initial);
         appliedScenario.current = initial;
         setSummary(engine.secondaryCaseSummary());
+        setNetworkVersion((v) => v + 1);
         setBusy(false);
 
         // Development-only handle so the PERF.md numbers can be reproduced from
@@ -199,6 +208,7 @@ export function App() {
         try {
           if (rebuildNetwork) {
             engine.build(scenario);
+            setNetworkVersion((v) => v + 1);
           } else {
             engine.restartEpidemic(scenario);
           }
@@ -328,27 +338,83 @@ export function App() {
 
       <div class="workspace">
         <div class="viewport">
-          <div class="agent-field">
-            <canvas ref={canvasRef} class="agent-field__canvas" />
-            {/* Legend sits on the field rather than in the sidebar: the colours
-                are the primary display, and a reader should not have to hunt
-                for what they mean. */}
-            <ul class="fieldlegend">
-              {STATE_NAMES.map((name, i) => (
-                <li key={name}>
-                  <span class="fieldlegend__swatch" style={{ background: STATE_CSS[i] }} />
-                  {name}
-                </li>
-              ))}
-            </ul>
-            <p class="agent-field__caption">
-              Each dot is one person. Position is their household, fixed for the whole
-              run — the outbreak spreads through the contact network, not across the
-              screen.
-            </p>
-            {busy && <div class="agent-field__overlay">Generating contact network…</div>}
+          <div class="viewport__toggle tabs" role="tablist">
+            <button
+              role="tab"
+              aria-selected={mainView === 'field'}
+              class={mainView === 'field' ? 'tab tab--active' : 'tab'}
+              onClick={() => setMainView('field')}
+            >
+              Outbreak
+            </button>
+            <button
+              role="tab"
+              aria-selected={mainView === 'network'}
+              class={mainView === 'network' ? 'tab tab--active' : 'tab'}
+              onClick={() => setMainView('network')}
+              title="Node-link diagram of a sampled neighbourhood — who is actually connected to whom"
+            >
+              Network
+            </button>
           </div>
-          <div ref={chartHostRef} class="chart" />
+
+          {/*
+            Both bodies stay mounted at all times and only toggle via CSS.
+            The canvas holds a WebGL context created once in the setup effect
+            and the chart host holds a uPlot instance mounted once the same
+            way — conditionally removing either from the tree would destroy
+            that context/instance permanently, with nothing to recreate it
+            when the user switched back.
+          */}
+          <div
+            class={
+              mainView === 'field' ? 'viewport__body' : 'viewport__body viewport__body--hidden'
+            }
+          >
+            <div class="agent-field">
+              <canvas ref={canvasRef} class="agent-field__canvas" />
+              {/* Legend sits on the field rather than in the sidebar: the colours
+                  are the primary display, and a reader should not have to hunt
+                  for what they mean. */}
+              <ul class="fieldlegend">
+                {STATE_NAMES.map((name, i) => (
+                  <li key={name}>
+                    <span class="fieldlegend__swatch" style={{ background: STATE_CSS[i] }} />
+                    {name}
+                  </li>
+                ))}
+              </ul>
+              {scenario.enableHousehold ? (
+                <p class="agent-field__caption">
+                  Each dot is one person. Position is their household, fixed for the
+                  whole run — the outbreak spreads through the contact network, not
+                  across the screen.
+                </p>
+              ) : (
+                <p class="agent-field__notice">
+                  Household clustering is off in this scenario, so every agent is
+                  effectively its own household — positions are scattered with no
+                  grouping, and network edges are randomised independently of position
+                  too. The field will look like static rather than a spreading
+                  outbreak. Color proportions are still exact; only the spatial layout
+                  carries no information. Turn on the household layer, or load a preset
+                  that keeps it on, to see clustering.
+                </p>
+              )}
+              {busy && <div class="agent-field__overlay">Generating contact network…</div>}
+            </div>
+            <div ref={chartHostRef} class="chart" />
+          </div>
+
+          <div
+            class={
+              mainView === 'network'
+                ? 'viewport__body viewport__body--network'
+                : 'viewport__body viewport__body--network viewport__body--hidden'
+            }
+          >
+            <NetworkGraph engine={engineRef.current} networkVersion={networkVersion} />
+          </div>
         </div>
 
         <aside class="sidebar">
@@ -381,17 +447,22 @@ export function App() {
           </div>
 
           {tab === 'model' && (
-            <ControlPanel
-              scenario={scenario}
-              running={running}
-              busy={busy}
-              ticksPerFrame={ticksPerFrame}
-              onChange={patchScenario}
-              onTicksPerFrame={handleTicksPerFrame}
-              onPlayPause={handlePlayPause}
-              onStep={handleStep}
-              onReset={handleReset}
-            />
+            <>
+              <ControlPanel
+                scenario={scenario}
+                running={running}
+                busy={busy}
+                ticksPerFrame={ticksPerFrame}
+                onChange={patchScenario}
+                onTicksPerFrame={handleTicksPerFrame}
+                onPlayPause={handlePlayPause}
+                onStep={handleStep}
+                onReset={handleReset}
+              />
+              <div class="panel">
+                <RealDataPanel scenario={scenario} onChange={patchScenario} />
+              </div>
+            </>
           )}
           {tab === 'interventions' && (
             <InterventionPanel scenario={scenario} onChange={patchScenario} />

@@ -86,6 +86,18 @@ pub struct SimConfig {
     pub community_min_degree: u32,
     pub community_max_degree: u32,
     pub enable_household: bool,
+    /// Household-size distribution, sizes 1..=6+, as unnormalised weights.
+    ///
+    /// Exposed as six plain fields rather than a `Vec<f64>`: `wasm-bindgen`
+    /// cannot generate a getter/setter pair for a `Vec` field, only for
+    /// primitives, so a fixed-size distribution is six numbers rather than one
+    /// field of a type the boundary cannot cross.
+    pub household_size_1: f64,
+    pub household_size_2: f64,
+    pub household_size_3: f64,
+    pub household_size_4: f64,
+    pub household_size_5: f64,
+    pub household_size_6_plus: f64,
     pub enable_workplace: bool,
     pub workplace_participation: f64,
     pub workplace_min_size: u32,
@@ -171,6 +183,12 @@ impl Default for SimConfig {
             community_min_degree: community.min_degree,
             community_max_degree: community.max_degree,
             enable_household: network.enable_household,
+            household_size_1: network.household.size_weights[0],
+            household_size_2: network.household.size_weights[1],
+            household_size_3: network.household.size_weights[2],
+            household_size_4: network.household.size_weights[3],
+            household_size_5: network.household.size_weights[4],
+            household_size_6_plus: network.household.size_weights[5],
             enable_workplace: network.enable_workplace,
             workplace_participation: workplace.participation,
             workplace_min_size: workplace.min_size,
@@ -252,7 +270,16 @@ impl SimConfig {
     fn network_params(&self) -> NetworkParams {
         NetworkParams {
             agents: self.agents.max(1),
-            household: HouseholdParams::default(),
+            household: HouseholdParams {
+                size_weights: vec![
+                    self.household_size_1.max(0.0),
+                    self.household_size_2.max(0.0),
+                    self.household_size_3.max(0.0),
+                    self.household_size_4.max(0.0),
+                    self.household_size_5.max(0.0),
+                    self.household_size_6_plus.max(0.0),
+                ],
+            },
             workplace: WorkplaceParams {
                 participation: self.workplace_participation,
                 min_size: self.workplace_min_size,
@@ -557,6 +584,45 @@ impl Sandbox {
         let transmissibility =
             theory::expected_transmissibility(epidemic, Layer::Community, 20_000, 1);
         theory::reproduction_number(transmissibility, self.community_excess_degree())
+    }
+
+    /// Samples a small connected neighbourhood of one layer for a node-link
+    /// diagram, packed as a single flat array to cross the boundary in one call.
+    ///
+    /// Layout: `[node_count, agent_index * node_count, edge_count, (a, b) * edge_count]`.
+    /// `a` and `b` are positions into the node list, not raw agent indices — the
+    /// caller already has the node list and can look up each node's current
+    /// state directly through the existing zero-copy `state_ptr` view, since
+    /// agent indices are global; there is no separate state export here.
+    ///
+    /// `layer`: 0 household, 1 workplace, 2 community, anything else community.
+    /// `seed` reseeds independently of the epidemic so resampling the picture
+    /// never perturbs the run it is inspecting.
+    #[wasm_bindgen]
+    pub fn subgraph(&self, layer: u8, max_nodes: u32, seed: f64) -> Vec<u32> {
+        let layer = match layer {
+            0 => Layer::Household,
+            1 => Layer::Workplace,
+            _ => Layer::Community,
+        };
+        let mut rng = contagion_core::Pcg32::new(
+            seed.max(0.0) as u64,
+            contagion_core::rng::streams::INSPECTOR,
+        );
+        let (nodes, edges) =
+            self.sim
+                .network()
+                .sample_induced_subgraph(layer, max_nodes as usize, &mut rng);
+
+        let mut out = Vec::with_capacity(2 + nodes.len() + 2 * edges.len());
+        out.push(nodes.len() as u32);
+        out.extend_from_slice(&nodes);
+        out.push(edges.len() as u32);
+        for (a, b) in edges {
+            out.push(a);
+            out.push(b);
+        }
+        out
     }
 
     /// Secondary-case counts for agents who have finished being infectious.

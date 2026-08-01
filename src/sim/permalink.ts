@@ -44,7 +44,17 @@ interface FieldSpec {
  * Keys are deliberately terse but not cryptic. Changing one breaks existing
  * links, which is what `VERSION` exists to manage.
  */
-const FIELDS: Record<keyof Scenario, FieldSpec> = {
+/**
+ * `householdSizeWeights` is an array, not a scalar, so it cannot live in
+ * `FIELDS` alongside everything else — [`FieldKind`] has no array variant, and
+ * giving it one for a single six-element field would complicate every other
+ * entry to serve one case. It gets its own small encode/decode block instead,
+ * keyed `hw1`..`hw6`, each omitted from the hash when equal to its default like
+ * every other field.
+ */
+const HOUSEHOLD_WEIGHT_KEYS = ['hw1', 'hw2', 'hw3', 'hw4', 'hw5', 'hw6'] as const;
+
+const FIELDS: Record<Exclude<keyof Scenario, 'householdSizeWeights'>, FieldSpec> = {
   agents: { key: 'n', kind: { kind: 'int', min: 100, max: 1_000_000 } },
   seed: { key: 'seed', kind: { kind: 'int', min: 0, max: 2 ** 40 } },
 
@@ -120,8 +130,11 @@ const FIELDS: Record<keyof Scenario, FieldSpec> = {
   traceQuarantineTicks: { key: 'trq', kind: { kind: 'int', min: 1, max: 500 } },
 };
 
-const FIELD_ENTRIES = Object.entries(FIELDS) as [keyof Scenario, FieldSpec][];
-const BY_KEY = new Map<string, [keyof Scenario, FieldSpec]>(
+const FIELD_ENTRIES = Object.entries(FIELDS) as [
+  Exclude<keyof Scenario, 'householdSizeWeights'>,
+  FieldSpec,
+][];
+const BY_KEY = new Map<string, [Exclude<keyof Scenario, 'householdSizeWeights'>, FieldSpec]>(
   FIELD_ENTRIES.map(([name, spec]) => [spec.key, [name, spec]]),
 );
 
@@ -145,6 +158,14 @@ export function encodeScenario(scenario: Scenario): string {
       parts.push(`${spec.key}=${value as number}`);
     }
   }
+
+  for (let i = 0; i < HOUSEHOLD_WEIGHT_KEYS.length; i++) {
+    const value = scenario.householdSizeWeights[i];
+    if (value !== undefined && value !== DEFAULT_SCENARIO.householdSizeWeights[i]) {
+      parts.push(`${HOUSEHOLD_WEIGHT_KEYS[i]}=${formatNumber(value)}`);
+    }
+  }
+
   return parts.join('&');
 }
 
@@ -153,7 +174,10 @@ export function encodeScenario(scenario: Scenario): string {
  * the defaults. Never throws.
  */
 export function decodeScenario(hash: string): Scenario {
-  const scenario: Scenario = { ...DEFAULT_SCENARIO };
+  const scenario: Scenario = {
+    ...DEFAULT_SCENARIO,
+    householdSizeWeights: [...DEFAULT_SCENARIO.householdSizeWeights],
+  };
   const trimmed = hash.replace(/^#/, '');
   if (!trimmed) return scenario;
 
@@ -167,6 +191,14 @@ export function decodeScenario(hash: string): Scenario {
 
     const key = part.slice(0, eq);
     const raw = decodeURIComponent(part.slice(eq + 1));
+
+    const weightIndex = HOUSEHOLD_WEIGHT_KEYS.indexOf(key as (typeof HOUSEHOLD_WEIGHT_KEYS)[number]);
+    if (weightIndex >= 0) {
+      const parsed = parseValue(raw, { kind: 'number', min: 0, max: 1 });
+      if (typeof parsed === 'number') scenario.householdSizeWeights[weightIndex] = parsed;
+      continue;
+    }
+
     const entry = BY_KEY.get(key);
     if (!entry) continue;
     const [name, spec] = entry;

@@ -94,6 +94,20 @@ rounds of profiling, both written up in [PERF.md](PERF.md).
 - **Four interventions**, each with a start tick: vaccination (random /
   degree-targeted / ring), per-layer attenuation, symptomatic isolation, and
   contact tracing with layer-specific recall.
+- **A network-graph inspector**, not a geographic map. The main view never draws
+  edges — at 100,000 agents that would be noise, not signal — so a separate panel
+  samples a small connected neighbourhood (BFS-grown, ≤~220 agents) of one contact
+  layer and lays it out as a node-link diagram, colour-coded by current disease
+  state. This is where you actually see *who is connected to whom*.
+- **An optional real-data comparison.** The household-size distribution is
+  synthetic by default, same as everything else — but a panel can pull a real
+  country's actual household-size distribution live from
+  [Eurostat's open statistics API](https://ec.europa.eu/eurostat/databrowser/view/ilc_lvph03)
+  and load it into the running scenario, so you can compare the synthetic default
+  against something real. This touches population *structure* only; the disease
+  itself, R₀, and the "not a forecast" framing are completely unaffected by it —
+  see the note inside the panel and the fuller reasoning in
+  [`src/data/eurostat.ts`](src/data/eurostat.ts).
 
 [ARCHITECTURE.md](ARCHITECTURE.md) covers the engineering decisions and the
 reasoning behind them: CSR adjacency, active-set iteration, thinned skip
@@ -195,6 +209,13 @@ Age structure, waning immunity and reinfection, spatial mobility, healthcare
 capacity, behavioural adaptation, and any form of parameter fitting to observed
 data. These omissions are choices, not oversights; a model that included them
 badly would be less honest than one that excludes them openly.
+
+The one exception is the optional real-household-data comparison panel described
+above, and it is a narrow one: it can replace the synthetic household-*size*
+distribution with a real country's, and nothing else. It does not touch age
+structure, mobility, or any disease parameter, and it does not make the epidemic
+"calibrated" — the transmission dynamics remain exactly as synthetic as they were
+before. It is off by default and has to be explicitly applied.
 
 There is also no closed-form result to validate the full three-layer network
 against — household cliques are not locally tree-like — so the multiplex

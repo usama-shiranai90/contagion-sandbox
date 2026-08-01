@@ -31,6 +31,12 @@ pub mod streams {
     pub const EPIDEMIC: u64 = 0xBF58_476D_1CE4_E5B9;
     /// Intervention roll-out: vaccination targeting, tracing, detection.
     pub const INTERVENTION: u64 = 0x94D0_49BB_1331_11EB;
+    /// The network-graph inspector's subgraph sampling.
+    ///
+    /// Resampling the inspector picture must not perturb the epidemic it is
+    /// inspecting, so it draws on a stream of its own rather than borrowing one
+    /// of the above.
+    pub const INSPECTOR: u64 = 0xC0FF_EE15_A5A5_5EED;
 }
 
 /// A seeded PCG32 generator.

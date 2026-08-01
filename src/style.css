@@ -183,6 +183,126 @@ body {
   color: var(--text);
 }
 
+/* -- real-data comparison chart -------------------------------------------- */
+
+.compare-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  height: 110px;
+  margin: 0.75rem 0 0.35rem;
+}
+
+.compare-chart__group {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  position: relative;
+}
+
+.compare-chart__bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 100%;
+}
+
+.compare-chart__bar {
+  flex: 1;
+  min-height: 1px;
+  border-radius: 2px 2px 0 0;
+}
+
+.compare-chart__bar--synthetic {
+  background: var(--muted);
+}
+
+.compare-chart__bar--real {
+  background: var(--accent);
+}
+
+.compare-chart__tick {
+  position: absolute;
+  bottom: -1.15rem;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 0.62rem;
+  color: var(--muted);
+}
+
+.compare-chart__legend {
+  display: flex;
+  gap: 1rem;
+  margin: 1.5rem 0 0.85rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.compare-chart__legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.compare-chart__swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.compare-chart__swatch--synthetic {
+  background: var(--muted);
+}
+
+.compare-chart__swatch--real {
+  background: var(--accent);
+}
+
+/* -- network graph inspector ------------------------------------------------ */
+
+.graph-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.graph-panel__controls {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.graph-panel__controls select {
+  width: auto;
+}
+
+.graph-panel__canvas-host {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: #0d0f12;
+}
+
+.graph-panel__svg {
+  width: 100%;
+  height: 100%;
+}
+
+.graph-panel__meta {
+  padding: 0.4rem 0.75rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
 /* -- secondary-case histogram --------------------------------------------- */
 
 .histogram {
@@ -228,10 +348,29 @@ body {
 }
 
 .viewport {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) 230px;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+.viewport__toggle {
+  flex: none;
+}
+
+.viewport__body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 230px;
+}
+
+.viewport__body--network {
+  display: block;
+}
+
+.viewport__body--hidden {
+  display: none;
 }
 
 .agent-field {
@@ -289,6 +428,21 @@ body {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
   pointer-events: none;
   max-width: 62ch;
+}
+
+.agent-field__notice {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.75rem;
+  max-width: 46ch;
+  margin: 0;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  background: rgba(13, 15, 18, 0.9);
+  color: var(--warn);
+  font-size: 0.7rem;
+  line-height: 1.45;
 }
 
 .agent-field__overlay {

@@ -21,6 +21,16 @@ import { WasmViews } from './wasm';
  * tick.
  */
 
+/** A sampled induced subgraph, for the network-graph inspector. */
+export interface SubgraphSample {
+  /** Real agent indices; usable to look up anything else via `Sandbox`. */
+  nodes: number[];
+  /** Edges as positions into `nodes`, not raw agent indices. */
+  edges: [number, number][];
+  /** Disease state of each node, same order as `nodes`. */
+  states: number[];
+}
+
 /** One row of the epidemic timeseries, as read back from wasm. */
 export interface HistoryRow {
   tick: number;
@@ -385,6 +395,40 @@ export class Engine {
       topDecileShare: stats[5] ?? 0,
       histogram: Array.from(this.sandbox.secondary_case_histogram(maxBin)),
     };
+  }
+
+  /**
+   * Samples a small connected neighbourhood of one contact layer for a
+   * node-link diagram, and reads each sampled agent's current disease state.
+   *
+   * Node ids are real agent indices, so they can be used to look up anything
+   * else the caller wants (household, degree, etc.) through `Sandbox`. States
+   * are read from the same zero-copy view the renderer uses, not copied
+   * separately — sampling ~300 nodes and pulling that many single bytes out of
+   * an existing view is cheap, unlike the alternative of adding a whole new
+   * state export just for this panel.
+   */
+  sampleSubgraph(layer: 0 | 1 | 2, maxNodes: number, seed: number): SubgraphSample | null {
+    if (!this.sandbox || !this.views) return null;
+    const flat = this.sandbox.subgraph(layer, maxNodes, seed);
+
+    const nodeCount = flat[0] ?? 0;
+    const nodes = Array.from(flat.slice(1, 1 + nodeCount));
+    const edgeCountOffset = 1 + nodeCount;
+    const edgeCount = flat[edgeCountOffset] ?? 0;
+    const edgePairsStart = edgeCountOffset + 1;
+
+    const edges: [number, number][] = [];
+    for (let i = 0; i < edgeCount; i++) {
+      const a = flat[edgePairsStart + i * 2];
+      const b = flat[edgePairsStart + i * 2 + 1];
+      if (a !== undefined && b !== undefined) edges.push([a, b]);
+    }
+
+    const states = this.views.states();
+    const nodeStates = nodes.map((agent) => states[agent] ?? 0);
+
+    return { nodes, edges, states: nodeStates };
   }
 
   /** Fraction of the population currently infectious. */

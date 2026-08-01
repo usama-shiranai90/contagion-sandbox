@@ -44,6 +44,14 @@ export interface Scenario {
   communityMinDegree: number;
   communityMaxDegree: number;
   enableHousehold: boolean;
+  /**
+   * Household-size distribution, sizes 1..=6+, as unnormalised weights.
+   *
+   * Fixed at six entries — mirrors the wasm binding, which cannot cross a
+   * variable-length array without giving up the flat-struct config that keeps
+   * every other field a plain getter/setter pair.
+   */
+  householdSizeWeights: [number, number, number, number, number, number];
   enableWorkplace: boolean;
   workplaceParticipation: number;
   workplaceMinSize: number;
@@ -140,6 +148,10 @@ export const DEFAULT_SCENARIO: Scenario = {
   communityMinDegree: 2,
   communityMaxDegree: 1000,
   enableHousehold: true,
+  // Mirrors `HouseholdParams::default()` in the core: mean size 2.33, in the
+  // range of a low-fertility urban population. Not fitted to any real place —
+  // see the "Compare against real data" panel for that.
+  householdSizeWeights: [0.32, 0.32, 0.16, 0.13, 0.05, 0.02],
   enableWorkplace: true,
   workplaceParticipation: 1,
   workplaceMinSize: 10,
@@ -218,6 +230,12 @@ export function applyScenario(config: SimConfig, scenario: Scenario): SimConfig 
   config.community_min_degree = scenario.communityMinDegree;
   config.community_max_degree = scenario.communityMaxDegree;
   config.enable_household = scenario.enableHousehold;
+  config.household_size_1 = scenario.householdSizeWeights[0];
+  config.household_size_2 = scenario.householdSizeWeights[1];
+  config.household_size_3 = scenario.householdSizeWeights[2];
+  config.household_size_4 = scenario.householdSizeWeights[3];
+  config.household_size_5 = scenario.householdSizeWeights[4];
+  config.household_size_6_plus = scenario.householdSizeWeights[5];
   config.enable_workplace = scenario.enableWorkplace;
   config.workplace_participation = scenario.workplaceParticipation;
   config.workplace_min_size = scenario.workplaceMinSize;

@@ -135,6 +135,73 @@ impl ContactNetwork {
     pub fn total_edges(&self) -> usize {
         self.layers.iter().map(|l| l.edge_count()).sum()
     }
+
+    /// Samples a small connected neighbourhood of one layer, for display.
+    ///
+    /// Returns the sampled agent indices and the edges among them (endpoints
+    /// given as positions into the returned node list, not raw agent indices).
+    ///
+    /// A uniform random sample of `max_nodes` agents would be close to useless
+    /// to look at: on a sparse graph most pairs of uniformly chosen agents are
+    /// not adjacent, so the picture would be mostly isolated dots. Instead this
+    /// grows outward from a random seed vertex — breadth-first, one component —
+    /// so the sample is exactly the kind of local neighbourhood a node-link
+    /// diagram is meant to show. `max_nodes` of a few hundred keeps a
+    /// force-directed layout affordable to compute synchronously.
+    pub fn sample_induced_subgraph(
+        &self,
+        layer: Layer,
+        max_nodes: usize,
+        rng: &mut Pcg32,
+    ) -> (Vec<u32>, Vec<(u32, u32)>) {
+        let adjacency = self.layer(layer);
+        let n = self.agents() as usize;
+        if n == 0 || max_nodes == 0 {
+            return (Vec::new(), Vec::new());
+        }
+
+        let start = rng.below(n as u32);
+        let mut nodes: Vec<u32> = Vec::with_capacity(max_nodes.min(n));
+        let mut position = vec![u32::MAX; n];
+        let mut queue = std::collections::VecDeque::new();
+
+        position[start as usize] = 0;
+        nodes.push(start);
+        queue.push_back(start);
+
+        while nodes.len() < max_nodes {
+            let Some(current) = queue.pop_front() else {
+                break;
+            };
+            for &neighbour in adjacency.neighbors(current) {
+                if nodes.len() >= max_nodes {
+                    break;
+                }
+                if position[neighbour as usize] != u32::MAX {
+                    continue;
+                }
+                position[neighbour as usize] = nodes.len() as u32;
+                nodes.push(neighbour);
+                queue.push_back(neighbour);
+            }
+        }
+
+        // Edges among the sampled set, endpoints remapped to positions in
+        // `nodes`. A neighbour reached from within the sample but not itself
+        // included (because the BFS filled up first) is skipped, which is why
+        // this is a second pass rather than collected during the walk above.
+        let mut edges = Vec::new();
+        for (pos, &agent) in nodes.iter().enumerate() {
+            for &neighbour in adjacency.neighbors(agent) {
+                let npos = position[neighbour as usize];
+                if npos != u32::MAX && (npos as usize) > pos {
+                    edges.push((pos as u32, npos));
+                }
+            }
+        }
+
+        (nodes, edges)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -836,5 +903,105 @@ mod tests {
         let a = ContactNetwork::generate(&params, 55);
         let b = ContactNetwork::generate(&params, 55);
         assert_eq!(a.total_edges(), b.total_edges());
+    }
+
+    #[test]
+    fn subgraph_sample_respects_the_node_cap() {
+        let net = ContactNetwork::generate(
+            &NetworkParams {
+                agents: 20_000,
+                ..NetworkParams::default()
+            },
+            60,
+        );
+        let mut rng = Pcg32::new(1, streams::NETWORK);
+        let (nodes, edges) = net.sample_induced_subgraph(Layer::Community, 200, &mut rng);
+        assert!(nodes.len() <= 200, "{} nodes exceeds the cap", nodes.len());
+        assert!(!nodes.is_empty());
+        // Endpoints are positions into `nodes`, not raw agent indices.
+        for &(a, b) in &edges {
+            assert!((a as usize) < nodes.len());
+            assert!((b as usize) < nodes.len());
+            assert_ne!(a, b);
+        }
+    }
+
+    #[test]
+    fn subgraph_edges_match_the_real_adjacency() {
+        let net = ContactNetwork::generate(
+            &NetworkParams {
+                agents: 5_000,
+                ..NetworkParams::default()
+            },
+            61,
+        );
+        let mut rng = Pcg32::new(2, streams::NETWORK);
+        let (nodes, edges) = net.sample_induced_subgraph(Layer::Household, 100, &mut rng);
+        let layer = net.layer(Layer::Household);
+        for &(a, b) in &edges {
+            let agent_a = nodes[a as usize];
+            let agent_b = nodes[b as usize];
+            assert!(
+                layer.has_edge(agent_a, agent_b),
+                "sampled edge {agent_a}-{agent_b} is not a real edge in the household layer"
+            );
+        }
+        // No edge between two sampled nodes was missed.
+        for (pos_a, &agent_a) in nodes.iter().enumerate() {
+            for &agent_b in layer.neighbors(agent_a) {
+                if let Some(pos_b) = nodes.iter().position(|&x| x == agent_b) {
+                    let found = edges.iter().any(|&(x, y)| {
+                        (x as usize, y as usize) == (pos_a.min(pos_b), pos_a.max(pos_b))
+                    });
+                    assert!(
+                        found,
+                        "missing edge between sampled nodes {agent_a} and {agent_b}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subgraph_sample_stays_within_one_component() {
+        // On a network with isolated tiny households, sampling from an
+        // arbitrarily small graph should never panic and should return however
+        // many nodes the component actually has.
+        let net = ContactNetwork::generate(
+            &NetworkParams {
+                agents: 10,
+                enable_household: false,
+                enable_workplace: false,
+                community: CommunityParams {
+                    topology: CommunityTopology::ErdosRenyi,
+                    mean_degree: 0.0,
+                    ..CommunityParams::default()
+                },
+                ..NetworkParams::default()
+            },
+            62,
+        );
+        let mut rng = Pcg32::new(3, streams::NETWORK);
+        let (nodes, edges) = net.sample_induced_subgraph(Layer::Community, 500, &mut rng);
+        // Mean degree 0: no edges at all, so BFS terminates at a single node.
+        assert_eq!(nodes.len(), 1);
+        assert!(edges.is_empty());
+    }
+
+    #[test]
+    fn subgraph_sample_is_deterministic_given_the_same_rng_state() {
+        let net = ContactNetwork::generate(
+            &NetworkParams {
+                agents: 5_000,
+                ..NetworkParams::default()
+            },
+            63,
+        );
+        let mut rng_a = Pcg32::new(4, streams::NETWORK);
+        let mut rng_b = Pcg32::new(4, streams::NETWORK);
+        let (nodes_a, edges_a) = net.sample_induced_subgraph(Layer::Community, 150, &mut rng_a);
+        let (nodes_b, edges_b) = net.sample_induced_subgraph(Layer::Community, 150, &mut rng_b);
+        assert_eq!(nodes_a, nodes_b);
+        assert_eq!(edges_a, edges_b);
     }
 }

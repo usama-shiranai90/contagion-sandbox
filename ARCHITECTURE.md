@@ -293,7 +293,69 @@ restored the parameters but not the run would be a much weaker promise. A test
 asserts that every built-in scenario round-trips through the codec and then
 reproduces bit-identically.
 
-## 10. What is deliberately not here
+## 10. The network-graph inspector
+
+The main view never draws edges. At 100,000 agents that is a deliberate choice
+(§5) — a million-edge overlay would cost more than everything else combined and
+would read as noise, not signal. But "who is actually connected to whom" is a
+real question the main view cannot answer, so a separate panel exists to answer
+it on a scale where edges are legible.
+
+**Sampling.** `ContactNetwork::sample_induced_subgraph` grows a sample outward
+by breadth-first search from one random start vertex, one layer at a time,
+rather than drawing agents uniformly at random. A uniform sample of a sparse
+graph is mostly non-adjacent pairs — close to a picture of isolated dots — while
+a BFS sample is, by construction, the kind of local neighbourhood a node-link
+diagram exists to show. It draws from its own PCG32 stream
+(`streams::INSPECTOR`), so resampling the picture never perturbs the epidemic it
+is inspecting — the same reasoning as every other stream separation in §7.
+
+**Layout.** A hand-rolled Fruchterman–Reingold force-directed layout, computed
+once per resample and rendered as static SVG — not d3-force, and not an animated
+simulation. At a few hundred nodes the classic O(n²) repulsion pass is a few
+million operations total, comfortably cheap for an occasional "inspect" action;
+a general force-layout library would bring far more than one static picture
+needs, the same reasoning that kept `regl` out of the main renderer (§5).
+
+**What crosses the wasm boundary.** `Sandbox::subgraph` packs node count, node
+indices (real agent indices, not a separate id space), edge count, and edge
+pairs into a single flat `Vec<u32>`, in one call. Edge endpoints are positions
+into the node list rather than raw agent indices, so the renderer never needs a
+lookup table. States are not exported separately — since node indices are real
+agent indices, the caller reads them straight out of the zero-copy state view
+(§8) it already has for the main field.
+
+## 11. The real-data comparison
+
+Household size is the one place this project touches a real dataset, and it is
+worth being precise about the shape of that decision, because it looks at first
+glance like it should contradict §12 (no real data) and it does not.
+
+**What it is.** A panel fetches every country's household-size distribution
+from Eurostat's `ilc_lvph03` dataset — public, no API key, JSON-stat, six
+buckets that map directly onto `HouseholdParams::size_weights` — and can load a
+selected country's real distribution into the running scenario in place of the
+synthetic default.
+
+**What it is not.** It does not touch age structure, mobility, or any
+epidemiological parameter. R₀, the disease timeline, and the "not a forecast"
+disclaimer are exactly as true with a real household distribution loaded as
+without one. This is population *structure*, not epidemiology, and the
+distinction is the entire reason the feature does not compromise the project's
+non-goals.
+
+**Why a live fetch and not a bundled file.** The project is otherwise "no
+backend, static hosting only" (§12), and a client-side `fetch()` to a public,
+CORS-open, unauthenticated statistics API does not change that — there is still
+no server *of this project's own*, and the page has zero network dependency
+until a user opens this specific panel. The dataset and its exact JSON-stat
+index arithmetic were verified against the live endpoint before being wired in,
+not assumed from documentation or memory: fetching an unverified guess at a
+government API's schema and shipping it as "real data" would be worse than not
+having the feature. A small hardcoded fallback list, clearly labelled as a
+snapshot rather than live data, covers the case where the request fails.
+
+## 12. What is deliberately not here
 
 - **No backend, no accounts, no telemetry.** Static hosting only.
 - **No parameter fitting**, no inference, no likelihoods.
