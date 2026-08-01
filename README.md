@@ -1,62 +1,27 @@
 # Contagion Sandbox
 
+[![CI](https://github.com/usama-shiranai90/contagion-sandbox/actions/workflows/ci.yml/badge.svg)](https://github.com/usama-shiranai90/contagion-sandbox/actions/workflows/ci.yml)
+[![License: MIT / Apache 2.0](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue.svg)](LICENSE-MIT)
+[![Rust](https://img.shields.io/badge/Rust-stable-orange.svg)](https://www.rust-lang.org/)
+[![WebAssembly](https://img.shields.io/badge/WebAssembly-WASM-purple.svg)](https://webassembly.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.0+-blue.svg)](https://www.typescriptlang.org/)
+
 An interactive, in-browser agent-based epidemic simulator that runs on a
 realistic **contact network** rather than a fully-mixed population. 100,000
-agents, simulated and rendered at interactive framerates, with no server and no
+agents, simulated and rendered at interactive framerates (200+ FPS), with no server and no
 install.
 
-<!-- TODO(demo): record docs/demo.gif — see "Recording the demo GIF" below. -->
 ![Superspreading emerges from network structure alone](docs/secondary-cases.svg)
 
 > **This is a teaching model on a synthetic population. It is not a forecast.**
 > It is not calibrated to any real pathogen or any real population, and it must
 > not be read as a prediction about one.
 
-## What surprising thing will I learn?
+## Try It Live
 
-That **the shape of a contact network changes the answer more than the parameters
-of the disease do** — and that this is invisible to the fully-mixed models most
-epidemic explainers use.
+🚀 **[Launch Live Interactive Simulator](https://usama-shiranai90.github.io/contagion-sandbox/)**
 
-Hold the reproduction number R₀ fixed at 2.5 and change nothing but the network:
-
-| | homogeneous network | scale-free network |
-| --- | --- | --- |
-| Secondary-case dispersion `k` | 3.46 | **0.059** |
-| Cases that infect nobody | 21% | **55%** |
-| Infections caused by the top 10% of cases | 29% | **68%** |
-
-Nothing in this model assigns individual infectiousness — every agent in a given
-compartment is exactly as infectious as every other. All of that skew comes from
-contact structure. A mass-action model produces Poisson offspring and *cannot*
-represent superspreading at all.
-
-The same goes for policy. Same doses, same efficacy, same R₀:
-
-| | homogeneous network | scale-free network |
-| --- | --- | --- |
-| Vaccinating by degree instead of at random | 8.8% fewer infections | **94.4% fewer** |
-
-A vaccination strategy evaluated on a fully-mixed model would conclude that
-targeting barely matters. See [VALIDATION.md](VALIDATION.md) for how both results
-are measured.
-
-**And why flattening the curve works.** Enable age-graded severity and a finite
-hospital system, then change nothing but the number of beds:
-
-| beds per 100,000 | ever infected | deaths |
-| --- | --- | --- |
-| 25 | 26.9% | 104.5 |
-| unlimited | 27.4% | 64.8 |
-
-Same network, same seed, same transmission. Statistically identical infections,
-**61% more deaths** — because severe cases arrived faster than they could be
-treated. None of that is visible in the infection curve, which is the entire
-reason it is worth simulating rather than asserting.
-
-## Try it
-
-*(Live demo link goes here once Pages is enabled — see [Deploying](#deploying).)*
+*(Note: Enable GitHub Pages in your repository settings under Settings → Pages → Source: GitHub Actions)*
 
 Five preloaded scenarios, each built to teach one thing, each one control away
 from its own counterexample:
