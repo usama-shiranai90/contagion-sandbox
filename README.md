@@ -41,6 +41,19 @@ A vaccination strategy evaluated on a fully-mixed model would conclude that
 targeting barely matters. See [VALIDATION.md](VALIDATION.md) for how both results
 are measured.
 
+**And why flattening the curve works.** Enable age-graded severity and a finite
+hospital system, then change nothing but the number of beds:
+
+| beds per 100,000 | ever infected | deaths |
+| --- | --- | --- |
+| 25 | 26.9% | 104.5 |
+| unlimited | 27.4% | 64.8 |
+
+Same network, same seed, same transmission. Statistically identical infections,
+**61% more deaths** — because severe cases arrived faster than they could be
+treated. None of that is visible in the infection curve, which is the entire
+reason it is worth simulating rather than asserting.
+
 ## Try it
 
 *(Live demo link goes here once Pages is enabled — see [Deploying](#deploying).)*
@@ -52,6 +65,9 @@ from its own counterexample:
 - **Why random vaccination fails** — flip targeting from random to degree.
 - **Two weeks earlier** — drag the isolation start day, change nothing else.
 - **Most infections infect nobody** — watch the secondary-case histogram.
+- **Why flattening the curve works** — same infections, very different deaths.
+- **Who should get the vaccine first?** — age-targeted saves more lives, degree-targeted
+  prevents more infections, and below herd-protection coverage neither dominates.
 - **Why contact tracing disappoints** — raise community recall to an unrealistic 1.0.
 
 Every parameter lives in the URL hash, so any configuration is a link, and the
@@ -59,7 +75,7 @@ seeded RNG guarantees a shared link reproduces the run exactly.
 
 ## Status
 
-All five milestones are complete.
+All five milestones are complete, plus two of the §10 stretch goals.
 
 | Milestone | Scope | State |
 | --- | --- | --- |
@@ -68,6 +84,14 @@ All five milestones are complete.
 | M2 | WebGL2 rendering, 100k agents at ≥60 ticks/sec | ✅ |
 | M3 | Interventions and controls | ✅ |
 | M4 | Permalinks, scenarios, histogram, docs | ✅ |
+| M5 | Age structure, severity, hospital capacity, waning immunity | ✅ |
+| M6 | Accessible non-visual mode | ✅ |
+
+**Everything M5 added defaults to off.** That is deliberate: the validation
+suite checks the model against closed-form epidemiology, and every mechanism in
+M5 is one those closed forms do not describe. With the extensions disabled the
+simulator is bit-identical to the version the validation numbers were measured
+on — verified, not assumed.
 
 **The model is validated, not merely plausible.** On an Erdős–Rényi network the
 simulated attack rate matches the transcendental final-size relation
@@ -99,6 +123,18 @@ rounds of profiling, both written up in [PERF.md](PERF.md).
   samples a small connected neighbourhood (BFS-grown, ≤~220 agents) of one contact
   layer and lays it out as a node-link diagram, colour-coded by current disease
   state. This is where you actually see *who is connected to whom*.
+- **Age structure, severity and hospital capacity** (optional). Eight age bands,
+  households that mix generations, schools and workplaces that don't, an
+  age-graded severity ramp, and a hospital system with finite beds and higher
+  mortality once they run out. Adds age-targeted vaccination as a fourth
+  strategy — the one real programmes actually use.
+- **Waning immunity** (optional). Turns SEIR into SEIRS: the epidemic stops
+  burning out and settles into recurring waves instead.
+- **A non-visual mode.** The outbreak sonified — pitch tracks prevalence, volume
+  tracks new infections, and a second voice fades in past 80% hospital occupancy
+  — plus a screen-reader live region and keyboard control. The field and the
+  chart are the only places the *shape* of an outbreak appears, and both are
+  purely visual.
 - **An optional real-data comparison.** The household-size distribution is
   synthetic by default, same as everything else — but a panel can pull a real
   country's actual household-size distribution live from
@@ -205,10 +241,16 @@ from the code is worse than none. To record one:
 
 ## What this model deliberately omits
 
-Age structure, waning immunity and reinfection, spatial mobility, healthcare
-capacity, behavioural adaptation, and any form of parameter fitting to observed
-data. These omissions are choices, not oversights; a model that included them
-badly would be less honest than one that excludes them openly.
+Spatial mobility, behavioural adaptation, and any form of parameter fitting to
+observed data. These omissions are choices, not oversights; a model that
+included them badly would be less honest than one that excludes them openly.
+
+Age structure, waning immunity and healthcare capacity were on this list until
+M5 and are now implemented — but they are **off by default**, and the severity
+and fatality ramps behind them are synthetic monotonic shapes rather than any
+real pathogen's numbers. Enabling them does not make a run a forecast; it makes
+it a richer teaching model with more assumptions in it, all of them yours to
+edit and none of them fitted to anything.
 
 The one exception is the optional real-household-data comparison panel described
 above, and it is a narrow one: it can replace the synthetic household-*size*

@@ -3,6 +3,8 @@ import { age_band_count, state_count, ticks_per_day } from '@wasm';
 import { EpidemicChart } from './chart/curve';
 import { ControlPanel } from './components/ControlPanel';
 import { InterventionPanel } from './components/InterventionPanel';
+import { EpidemicSonifier } from './audio/sonify';
+import { AccessibilityPanel } from './components/AccessibilityPanel';
 import { NetworkGraph } from './components/NetworkGraph';
 import { OutcomesPanel } from './components/OutcomesPanel';
 import { PopulationPanel } from './components/PopulationPanel';
@@ -87,7 +89,12 @@ export function App() {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [ticksPerFrame, setTicksPerFrame] = useState(4);
-  const [tab, setTab] = useState<'model' | 'interventions' | 'population' | 'spread'>('model');
+  const [tab, setTab] = useState<
+    'model' | 'interventions' | 'population' | 'spread' | 'access'
+  >('model');
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const [soundAvailable, setSoundAvailable] = useState(true);
+  const sonifierRef = useRef<EpidemicSonifier | null>(null);
   const [mainView, setMainView] = useState<'field' | 'network'>('field');
   // Bumped every time the contact network is actually regenerated, so the
   // network-graph inspector knows a previously sampled subgraph's node indices
@@ -140,6 +147,18 @@ export function App() {
         chart.mount(chartHost.clientWidth, chartHost.clientHeight);
 
         engine.onStats = (next) => {
+          // Audio is updated on every tick regardless of the UI throttle: the
+          // whole point of sonification is that the *shape* is audible, and
+          // sampling it at 10 Hz would turn a smooth sweep into a staircase.
+          sonifierRef.current?.update({
+            infectious:
+              (next.counts[2] ?? 0) + (next.counts[3] ?? 0) + (next.counts[4] ?? 0),
+            incidence: engine.series.incidence.at(-1) ?? 0,
+            agents: next.counts.reduce((a, b) => a + b, 0),
+            hospitalised: next.hospitalised,
+            bedCapacity: next.bedCapacity,
+          });
+
           const now = performance.now();
           if (now - lastUiUpdate.current < UI_REFRESH_MS && next.running) return;
           lastUiUpdate.current = now;
@@ -302,6 +321,73 @@ export function App() {
     setTicksPerFrame(value);
   }, []);
 
+  /**
+   * Starts or stops sonification.
+   *
+   * The audio graph is built here, inside the click handler, because browsers
+   * refuse to start an `AudioContext` outside a user gesture — constructing one
+   * eagerly at load would yield a permanently suspended context.
+   */
+  const handleToggleSound = useCallback(async (enabled: boolean) => {
+    if (!enabled) {
+      sonifierRef.current?.stop();
+      sonifierRef.current = null;
+      setSoundEnabled(false);
+      return;
+    }
+    const sonifier = new EpidemicSonifier();
+    const ok = await sonifier.start();
+    if (!ok) {
+      setSoundAvailable(false);
+      setSoundEnabled(false);
+      return;
+    }
+    sonifierRef.current = sonifier;
+    setSoundEnabled(true);
+  }, []);
+
+  useEffect(() => () => sonifierRef.current?.stop(), []);
+
+  // -- keyboard control ----------------------------------------------------
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      // Never hijack a key the user is aiming at a control: typing a seed or
+      // nudging a slider with the arrow keys must not also toggle playback.
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.isContentEditable ||
+          ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName))
+      ) {
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+      switch (event.key.toLowerCase()) {
+        case ' ':
+          event.preventDefault();
+          handlePlayPause();
+          break;
+        case 's':
+          event.preventDefault();
+          handleStep();
+          break;
+        case 'r':
+          event.preventDefault();
+          handleReset();
+          break;
+        case 'm':
+          event.preventDefault();
+          void handleToggleSound(!soundEnabled);
+          break;
+        default:
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handlePlayPause, handleStep, handleReset, handleToggleSound, soundEnabled]);
+
   if (error) {
     return (
       <div class="shell">
@@ -320,6 +406,11 @@ export function App() {
 
   return (
     <div class="shell">
+      {/* The agent field is the first thing in the tab order and is of no use
+          to a keyboard or screen-reader user; this jumps straight past it. */}
+      <a class="visually-hidden skip-link" href="#controls">
+        Skip to controls
+      </a>
       <header class="masthead">
         <div class="masthead__title">
           <h1>Contagion Sandbox</h1>
@@ -391,7 +482,18 @@ export function App() {
             }
           >
             <div class="agent-field">
-              <canvas ref={canvasRef} class="agent-field__canvas" />
+              <canvas
+                ref={canvasRef}
+                class="agent-field__canvas"
+                role="img"
+                aria-label={
+                  stats
+                    ? `Agent field: ${infectiousOf(stats).toLocaleString()} of ${stats.counts
+                        .reduce((a, b) => a + b, 0)
+                        .toLocaleString()} people currently infectious on day ${stats.day.toFixed(0)}. A full description is in the Listen tab.`
+                    : 'Agent field, still generating.'
+                }
+              />
               {/* Legend sits on the field rather than in the sidebar: the colours
                   are the primary display, and a reader should not have to hunt
                   for what they mean. */}
@@ -436,7 +538,7 @@ export function App() {
           </div>
         </div>
 
-        <aside class="sidebar">
+        <aside class="sidebar" id="controls">
           <div class="tabs" role="tablist">
             <button
               role="tab"
@@ -472,6 +574,16 @@ export function App() {
             >
               Spread
             </button>
+            <button
+              role="tab"
+              aria-selected={tab === 'access'}
+              class={tab === 'access' ? 'tab tab--active' : 'tab'}
+              onClick={() => setTab('access')}
+              title="Listen to the outbreak, read it as text, and control it from the keyboard"
+            >
+              Listen
+              {soundEnabled && <span class="tab__badge" aria-hidden="true">♪</span>}
+            </button>
           </div>
 
           {tab === 'model' && (
@@ -503,6 +615,15 @@ export function App() {
               <SecondaryCases summary={summary} />
               <OutcomesPanel stats={stats} scenario={scenario} />
             </div>
+          )}
+          {tab === 'access' && (
+            <AccessibilityPanel
+              soundEnabled={soundEnabled}
+              soundAvailable={soundAvailable}
+              onToggleSound={(v) => void handleToggleSound(v)}
+              stats={stats}
+              scenario={scenario}
+            />
           )}
           <StatsPanel stats={stats} />
         </aside>

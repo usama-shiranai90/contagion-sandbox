@@ -83,6 +83,45 @@ test('a shared link restores its scenario', async ({ page }) => {
   expect(decodeURIComponent(page.url())).toContain('vax=1');
 });
 
+test('the outbreak is reachable without sight', async ({ page }) => {
+  await page.goto('/');
+  await waitForReady(page);
+
+  // The canvas is the whole visual story and must not be an unlabelled blank.
+  await expect(page.locator('.agent-field__canvas')).toHaveAttribute(
+    'aria-label',
+    /infectious/,
+  );
+
+  await page.getByRole('tab', { name: 'Listen' }).click();
+
+  // A polite live region carrying the same information as the chart.
+  const summary = page.locator('.live-summary');
+  await expect(summary).toHaveAttribute('aria-live', 'polite');
+  await expect(summary).toContainText('Day');
+  await expect(summary).toContainText('infectious');
+
+  // Keyboard control, asserted through the live region rather than through the
+  // transport buttons: those live in the Model panel, which is unmounted while
+  // this tab is open. Checking the region is the stronger test anyway — it
+  // proves the whole non-visual path works end to end, from keypress through
+  // the simulation to something a screen reader would announce.
+  // Focus is still on the tab button that was just clicked, and the shortcut
+  // handler deliberately ignores keys aimed at a focused control — Space on a
+  // button must re-activate that button, not silently do something else. Blur
+  // first, exactly as a user tabbing away would.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+
+  await expect(summary).toContainText('Day 0.');
+  await page.keyboard.press('Space');
+  await expect(summary).not.toContainText('Day 0.', { timeout: 15_000 });
+
+  await page.keyboard.press('Space');
+  const paused = await summary.textContent();
+  await page.waitForTimeout(600);
+  expect(await summary.textContent(), 'Space should have paused the run').toBe(paused);
+});
+
 test('the responsible-use disclaimer is present and not dismissible', async ({ page }) => {
   await page.goto('/');
   const disclaimer = page.locator('.disclaimer');

@@ -323,6 +323,57 @@ that promise is false.
 
 ---
 
+## M5 — severity, capacity, and who to vaccinate
+
+The mechanisms M5 added are **off by default**, and that is what keeps
+everything above meaningful: the closed forms this suite checks against describe
+plain SEIR, and age structure, severe outcomes and waning are all things those
+closed forms do not cover. With the extensions disabled the simulator is
+bit-identical to the version the numbers above were measured on — checked
+against the `cargo run --release --example bench` fingerprint (ticks
+381/369/348/359, attack 0.971/0.972/0.965/0.950), not assumed. Every new code
+path returns before touching the RNG when its mechanism is off.
+
+Two properties are asserted for the mechanisms themselves. Neither is a
+comparison against a closed form, because none exists for these — they are
+internal-consistency claims, and are labelled as such rather than dressed up as
+validation.
+
+### Flattening the curve
+
+Same network, same seed, same transmission parameters; only the bed count
+differs. 60,000 agents, Watts–Strogatz community layer, mean of 4 seeds.
+
+| beds per 100,000 | ever infected | deaths | deaths with no bed |
+| --- | --- | --- | --- |
+| 25 | 0.2694 | 104.5 | 72.5 |
+| unlimited | 0.2739 | 64.8 | 0.0 |
+
+Infections are statistically identical — the test asserts they stay within 0.02
+— and deaths are **61% higher** under scarcity. That gap is invisible in the
+infection curve, which is precisely why the mechanism is worth modelling instead
+of asserting.
+
+### Age-targeted versus degree-targeted vaccination
+
+| strategy | ever infected | deaths |
+| --- | --- | --- |
+| degree-targeted | 0.4990 | 188.2 |
+| age-targeted | 0.6540 | 136.2 |
+
+Each wins on one metric and loses on the other, and the test asserts both
+directions so the claim cannot quietly rot.
+
+**The parameters here were chosen after the first attempt disproved the claim.**
+At the settings originally picked — β = 0.05, 20% coverage — degree-targeting
+pushed R below one and won on *both* infections and deaths, on every topology
+tried. There is no dilemma to teach when one option simply ends the outbreak.
+The scenario now sits deliberately past the point where the available doses
+could achieve herd protection (β = 0.09, 15% coverage), which is the regime the
+trade-off actually lives in.
+
+---
+
 ## Known limitations of this suite
 
 - The final-size and threshold tests use single-layer networks. Closed-form
@@ -335,5 +386,14 @@ that promise is false.
 - Finite-size effects are visible in test 2 and are not corrected for; the
   observed establishment frequency sits systematically ~0.02 below the
   infinite-`n` prediction.
+- **The M5 mechanisms have no closed form to check against.** Severity,
+  hospital capacity and waning are validated only for internal consistency and
+  determinism. The severity and fatality ramps are synthetic by design, so there
+  is nothing external they *could* be checked against — which is the honest
+  reason they are off by default and labelled synthetic everywhere they appear.
+- Household age composition is a heuristic (adults first, children only to
+  parent-aged heads), not a fitted composition model, so the realised population
+  pyramid only approximates the requested one. `age_histogram` reports what was
+  actually built rather than what was asked for.
 - The power-law MLE is the standard continuous approximation with the
   half-integer correction, which carries a bias of order 1% at small `k_min`.
